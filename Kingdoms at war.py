@@ -1,0 +1,9752 @@
+import pygame
+import random
+import math
+import sys
+import array
+import os
+import json
+import time
+
+# ============================================================
+# KINGDOMS AT WAR - UPDATE 5.1
+# Named Soldiers, Army Tab, Injuries, Battle Marks + Kingdom Wars
+# Designed for Pydroid 3 / Android touchscreens.
+# ============================================================
+
+pygame.init()
+
+LOGICAL_W, LOGICAL_H = 960, 600
+screen = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+SCREEN_W, SCREEN_H = screen.get_size()
+canvas = pygame.Surface((LOGICAL_W, LOGICAL_H))
+clock = pygame.time.Clock()
+pygame.display.set_caption("Kingdoms at War")
+
+# Render the 960x600 game layout across the entire Android display.
+SCALE_X = SCREEN_W / LOGICAL_W
+SCALE_Y = SCREEN_H / LOGICAL_H
+DRAW_W, DRAW_H = SCREEN_W, SCREEN_H
+OFFSET_X = 0
+OFFSET_Y = 0
+
+FONT = pygame.font.SysFont("arial", 19, bold=True)
+SMALL = pygame.font.SysFont("arial", 14, bold=True)
+TINY = pygame.font.SysFont("arial", 11, bold=True)
+TITLE = pygame.font.SysFont("arial", 32, bold=True)
+
+COLORS = {
+    "bg": (48, 57, 43), "panel": (39, 39, 32), "panel2": (67, 59, 43),
+    "gold": (220, 181, 100), "white": (241, 236, 218),
+    "green": (75, 135, 67), "red": (166, 62, 49),
+    "blue": (67, 112, 166), "grey": (125, 125, 113),
+    "road": (126, 105, 75), "grass": (91, 119, 67),
+    "darkgrass": (65, 91, 54), "water": (53, 91, 119),
+    "player": (80, 130, 215), "enemy": (205, 80, 65)
+}
+
+VERSION = "0.5.5"
+state = "MENU"
+game_started = False
+settings = {"sound": True, "autosave": True, "autosave_interval": 60,
+            "graphics": "HIGH", "smooth": False, "fps": 60,
+            "blood_fade": 360, "print_fade": 180, "drop_fade": 600, "corpse_fade": 90,
+            "weather": "Auto", "effects": "FULL", "overlay": "DEPLOY", "sfx_vol": 100}
+# Secret mod menu: unlocked by tapping the version label in Settings.
+mods = {"unlocked": False, "active": False, "modded": False,
+        "free": False, "god": False, "win": False}
+message = "Welcome to Valoria."
+message_timer = 4.0
+
+# -------------------- KINGDOM ECONOMY -----------------------
+
+year = 1
+population = 40
+population_cap = 45
+troop_capacity = 30
+training_cap = 1
+rack_capacity = 180
+resources = {"Gold": 250, "Wood": 180, "Stone": 120, "Food": 220,
+             "Iron Ore": 65, "Copper": 30, "Tin": 20, "Leather": 35,
+             "Charcoal": 30, "Refined Iron": 0, "High-Carbon Steel": 0,
+             "Mono-Steel": 0}
+
+# -------------------- BUILDINGS -----------------------------
+# cat: dropdown category   cost: construction cost   time: seconds to build
+# max: highest upgrade level   limit: optional maximum number of this building
+
+BUILDINGS = {
+    "Hospital": {"cat": "Administration", "cost": {"Wood": 70, "Stone": 60, "Gold": 50},
+                 "time": 20, "max": 3, "desc": "Heals wounded soldiers faster. +2 healing per level."},
+    "Tavern": {"cat": "Administration", "cost": {"Wood": 60, "Gold": 40},
+               "time": 14, "max": 3, "desc": "Soldiers and townsfolk relax. -4 unrest per level."},
+    "Trade Post": {"cat": "Administration", "cost": {"Wood": 55, "Stone": 20, "Gold": 50},
+                   "time": 16, "max": 3, "desc": "Caravan stop. +10% territory rent per level."},
+    "House": {"cat": "Residential", "cost": {"Wood": 35, "Stone": 10},
+              "time": 10, "max": 3, "desc": "Homes for your people. +10 population cap per level."},
+    "Manor": {"cat": "Residential", "cost": {"Wood": 90, "Stone": 70, "Gold": 60},
+              "time": 26, "max": 3, "desc": "Noble residence. +25 population cap per level."},
+    "Farm": {"cat": "Agriculture", "cost": {"Wood": 30, "Gold": 15},
+             "time": 10, "max": 3, "desc": "Produces food over time. +4 food per cycle per level."},
+    "Granary": {"cat": "Agriculture", "cost": {"Wood": 60, "Stone": 20},
+                "time": 16, "max": 3, "desc": "Stores and preserves grain. +3 food per cycle per level."},
+    "Lumber Camp": {"cat": "Agriculture", "cost": {"Wood": 40, "Gold": 20},
+                    "time": 12, "max": 3, "desc": "Loggers fell timber. +5 wood and +1 charcoal per cycle per level."},
+    "Mine": {"cat": "Agriculture", "cost": {"Wood": 60, "Stone": 20, "Gold": 40},
+             "time": 18, "max": 3, "desc": "Digs stone, iron ore and copper. +3 stone, +2 iron ore, +1 copper per level."},
+    "Training Grounds": {"cat": "Military", "cost": {"Wood": 80, "Stone": 40, "Gold": 60},
+                         "time": 22, "max": 3,
+                         "desc": "Instructors drill your troops slowly: one soldier per level is promoted each cycle "
+                                 "(up to your training cap) and idle soldiers learn +20% faster."},
+    "Recruiting Office": {"cat": "Military", "cost": {"Wood": 70, "Stone": 30, "Gold": 80},
+                          "time": 20, "max": 3,
+                          "desc": "Set a target in the Recruit tab and clerks hire soldiers to keep that many, "
+                                  "replacing losses. Faster each level."},
+    "Command Post": {"cat": "Military", "cost": {"Wood": 70, "Stone": 40, "Gold": 90},
+                     "time": 22, "max": 3,
+                     "desc": "Keeps the headcount you set for each guard post and legion topped up from the reserve."},
+    "Barracks": {"cat": "Military", "cost": {"Wood": 55, "Stone": 35},
+                 "time": 18, "max": 3, "desc": "Enables Infantry and Spearmen. +30 troop capacity per level."},
+    "Stables": {"cat": "Military", "cost": {"Wood": 70, "Stone": 40, "Gold": 40},
+                "time": 22, "max": 3, "desc": "Enables Cavalry recruitment."},
+    "Archery Range": {"cat": "Military", "cost": {"Wood": 60, "Gold": 30},
+                      "time": 16, "max": 3, "desc": "Enables Archer recruitment."},
+    "Muster Yard": {"cat": "Military", "cost": {"Wood": 50, "Stone": 20, "Gold": 20},
+                    "time": 14, "max": 3, "limit": 1,
+                    "desc": "Drill ground. Trains soldiers up to Rank 2 (Footman)."},
+    "Town Garrison": {"cat": "Military", "cost": {"Wood": 70, "Stone": 70, "Gold": 60},
+                      "time": 24, "max": 3, "limit": 1,
+                      "desc": "Pike and archery drills. Trains up to Rank 4 (Corporal)."},
+    "Royal Drill Hall": {"cat": "Military", "cost": {"Stone": 140, "Wood": 80, "Gold": 180},
+                         "time": 40, "max": 3, "limit": 1,
+                         "desc": "Vaulted parade hall. Trains up to Rank 5 (Sergeant)."},
+    "Workshop": {"cat": "Industry", "cost": {"Wood": 45, "Stone": 25},
+                 "time": 14, "max": 3, "desc": "General crafting hall. Produces stone."},
+    "Blacksmith": {"cat": "Industry", "cost": {"Wood": 40, "Stone": 30, "Iron Ore": 10},
+                   "time": 18, "max": 3, "desc": "Forges Tier 2 iron equipment."},
+    "Armory": {"cat": "Industry", "cost": {"Wood": 50, "Stone": 45},
+               "time": 18, "max": 3, "desc": "Stores equipment. +120 rack space per level."},
+    "Bronze Foundry": {"cat": "Industry", "cost": {"Wood": 45, "Stone": 35},
+                       "time": 16, "max": 3, "desc": "Casts bronze gear. Produces copper and tin."},
+    "Fletcher": {"cat": "Industry", "cost": {"Wood": 35, "Gold": 20},
+                 "time": 12, "max": 3, "desc": "Makes simple bows."},
+    "Bloomery": {"cat": "Industry", "cost": {"Wood": 50, "Stone": 40},
+                 "time": 18, "max": 3, "desc": "Smelts iron ore into refined iron."},
+    "Pattern Forge": {"cat": "Industry", "cost": {"Stone": 65, "Iron Ore": 20, "Charcoal": 25},
+                      "time": 24, "max": 3, "desc": "Forges Tier 3 pattern-welded gear."},
+    "Finery Forge": {"cat": "Industry", "cost": {"Stone": 80, "Iron Ore": 25, "Charcoal": 30},
+                     "time": 28, "max": 3, "desc": "Turns refined iron into high-carbon steel."},
+    "Bowyer Guild": {"cat": "Industry", "cost": {"Wood": 60, "Gold": 35},
+                     "time": 20, "max": 3, "desc": "Crafts longbows and crossbows."},
+    "Blast Furnace": {"cat": "Industry", "cost": {"Stone": 100, "Iron Ore": 40, "Charcoal": 50},
+                      "time": 32, "max": 3, "desc": "Produces mono-steel from steel stock."},
+    "Master Armory": {"cat": "Industry", "cost": {"Stone": 120, "Mono-Steel": 10, "Gold": 200},
+                      "time": 45, "max": 2, "desc": "Tier 5 plate and spring-steel gear. +200 rack space."},
+    "Watchtower": {"cat": "Defense", "cost": {"Wood": 40, "Stone": 30},
+                   "time": 14, "max": 3, "desc": "Raises troop morale. +3% army toughness per level."},
+    "Walls": {"cat": "Defense", "cost": {"Stone": 60},
+              "time": 18, "max": 3, "desc": "Stone walls. +3% army toughness per level."},
+    "Gatehouse": {"cat": "Defense", "cost": {"Wood": 40, "Stone": 70},
+                  "time": 22, "max": 3, "limit": 2,
+                  "desc": "Fortified gate. +3% army toughness per level."},
+    "Town Hall": {"cat": "Administration", "cost": {"Wood": 100, "Stone": 80, "Gold": 100},
+                  "time": 35, "max": 3, "limit": 1,
+                  "desc": "Seat of government. +2 gold per cycle, +10 troop cap, faster building."},
+    "Market": {"cat": "Administration", "cost": {"Wood": 60, "Gold": 40},
+               "time": 16, "max": 3, "desc": "Local trade. +3 gold per cycle per level."}
+}
+BUILD_COSTS = {k: v["cost"] for k, v in BUILDINGS.items()}
+CATEGORIES = ["Residential", "Agriculture", "Military", "Industry",
+              "Defense", "Administration"]
+CAT_SHORT = {"Residential": "Home", "Agriculture": "Farm", "Military": "Army",
+             "Industry": "Craft", "Defense": "Guard", "Administration": "Admin"}
+
+buildings = {k: 0 for k in BUILDINGS}
+blevels = {k: 0 for k in BUILDINGS}
+
+# Settlement is a real tile map. Each tile is None or a building dictionary.
+SET_W, SET_H = 12, 8
+settlement = [[None for _ in range(SET_W)] for _ in range(SET_H)]
+TILE_GX, TILE_GY = 28, 112
+TILE_PX, TILE_PY = 64, 53
+TILE_W, TILE_H = 56, 47
+roads = set()
+commander_pos = [5.0, 4.0]
+commander_target = [5.0, 4.0]
+
+# Tile selection / dropdown state.
+sel_tile = None
+dd_cat = 0
+dd_scroll = 0
+demolish_confirm = False
+
+def make_tile(kind, done=True):
+    t = BUILDINGS.get(kind, {}).get("time", 0)
+    return {"kind": kind, "level": 1, "condition": 100,
+            "build_left": 0.0 if done else float(t), "build_total": float(t),
+            "upgrade_left": 0.0, "upgrade_total": 0.0}
+
+# Initial settlement layout.
+initial_buildings = [
+    ("Keep", 5, 3), ("House", 3, 2), ("House", 7, 2),
+    ("Farm", 2, 5), ("Barracks", 8, 5), ("Workshop", 4, 6),
+    ("Armory", 6, 5)
+]
+for kind, x, y in initial_buildings:
+    settlement[y][x] = make_tile(kind, True)
+for x in range(2, 10):
+    roads.add((x, 4))
+for y in range(2, 7):
+    roads.add((5, y))
+
+# -------------------- MILITARY ------------------------------
+
+army = {"Infantry": 12, "Archers": 4, "Spearmen": 4, "Cavalry": 0}
+commander = {"name": "Lord Aldric", "level": 1, "xp": 0, "style": "Counter-Puncher"}
+selected_strategy = "SHIELD WALL"
+strategies = ["SHIELD WALL", "SPEAR HEDGE", "FLANKING",
+              "ARCHER LINE", "RESERVE", "RETREAT"]
+strategy_info = {
+    "SHIELD WALL": "Infantry and spearmen +20% toughness",
+    "SPEAR HEDGE": "Spearmen +25% damage, +10% toughness",
+    "FLANKING": "Cavalry +30% damage",
+    "ARCHER LINE": "Archers +25% damage",
+    "RESERVE": "30% of infantry join the fight late",
+    "RETREAT": "Weak attack; withdraw after light losses"
+}
+
+UNIT_ORDER = ["Infantry", "Spearmen", "Archers", "Cavalry"]
+
+# Rank table: (title, Skill 1-10, Discipline 1-10).
+RANKS = [("Town / Peasant Militia", 1, 1), ("Recruit / Levy", 2, 2),
+         ("Footman / Yeoman", 3, 3), ("Trained Soldier / Pikeman", 4, 5),
+         ("Corporal / Vanguard", 6, 4), ("Sergeant / Man-at-Arms", 6, 6),
+         ("Veteran Retainer / Huscarl", 8, 7), ("Household Knight / Captain", 9, 9),
+         ("Champion / Royal Guard", 10, 10)]
+RANK_SHORT = ["Militia", "Levy", "Footman", "Pikeman", "Corporal",
+              "Sergeant", "Huscarl", "Knight", "Champion"]
+# Skill tables (index = level - 1).
+SKILL_CRIT = [0, .02, .05, .08, .12, .16, .22, .28, .35, .45]
+SKILL_PARRY = [0, .04, .08, .12, .17, .23, .30, .38, .46, .55]
+SKILL_SCATTER = [24, 20, 14, 11, 8, 6, 4, 2.5, 1.2, 0.5]
+SKILL_RELOAD = [1.6, 1.45, 1.3, 1.15, 1.0, 0.9, 0.8, 0.7, 0.6, 0.5]
+# Discipline tables (index = level - 1). None = never routs.
+DISC_STAMINA = [0, .05, .10, .15, .20, .25, .32, .38, .44, .50]
+DISC_BREAK = [.15, .22, .30, .38, .45, .52, .60, .70, .85, None]
+DISC_DELAY = [4.5, 3.5, 2.5, 2.0, 1.5, 1.0, 0.5, 0.1, 0.05, 0.0]
+# Chance per battle for a survivor to rank up (before kills and result modifiers).
+PROMO_BASE = [0.35, 0.12, 0.10, 0.16, 0.12, 0.09, 0.05, 0.025, 0.0]
+
+# ranks[type][r] = number of soldiers of that type at Rank r.
+ranks = {k: [0] * 9 for k in army}
+for _k in army:
+    ranks[_k][1] = army[_k]
+
+# Recruitment: (gold, food) cost, building required, description.
+RECRUIT = {
+    "Infantry": {"cost": (15, 10), "needs": "Barracks",
+                 "tag": "Close combat",
+                 "desc": "Main frontline troops. Balanced attack and defense."},
+    "Archers": {"cost": (20, 10), "needs": "Archery Range",
+                "tag": "Ranged combat",
+                "desc": "Ranged units that shoot from a distance."},
+    "Spearmen": {"cost": (18, 12), "needs": "Barracks",
+                 "tag": "Defensive combat",
+                 "desc": "Defensive infantry and anti-cavalry specialists."},
+    "Cavalry": {"cost": (40, 25), "needs": "Stables",
+                "tag": "Mounted combat",
+                "desc": "Fast units used for flanking and pursuit."}
+}
+
+# Battlefield stats per soldier type.
+UNIT_STATS = {
+    "Infantry": {"hp": 100, "dmg": 11, "range": 15, "speed": 38, "cd": 0.9, "r": 6},
+    "Spearmen": {"hp": 110, "dmg": 9, "range": 26, "speed": 28, "cd": 1.0, "r": 6},
+    "Archers": {"hp": 60, "dmg": 8, "range": 190, "speed": 30, "cd": 1.5, "r": 5},
+    "Cavalry": {"hp": 130, "dmg": 16, "range": 17, "speed": 95, "cd": 1.0, "r": 8},
+    "Commander": {"hp": 200, "dmg": 14, "range": 17, "speed": 60, "cd": 1.0, "r": 8},
+    "Bearer": {"hp": 90, "dmg": 5, "range": 15, "speed": 55, "cd": 1.2, "r": 5},
+    "Musician": {"hp": 70, "dmg": 4, "range": 15, "speed": 55, "cd": 1.2, "r": 5}
+}
+
+# -------------------- TECHNOLOGY ---------------------------
+
+tech_tier = 0
+tech_names = [
+    "Stone / Copper", "Tin-Bronze", "Forged Iron",
+    "Pattern-Welded / Crucible", "Folded / Differential",
+    "Spring Mono-Steel"
+]
+tech_costs = [
+    {"Gold": 0},
+    {"Gold": 120, "Copper": 20, "Tin": 10},
+    {"Gold": 180, "Iron Ore": 35},
+    {"Gold": 260, "Refined Iron": 20, "Charcoal": 25},
+    {"Gold": 380, "High-Carbon Steel": 25},
+    {"Gold": 550, "Mono-Steel": 20}
+]
+
+# -------------------- ARMORY -------------------------------
+
+# Inventory entries are keyed by exact equipment name.
+# Each entry stores count, condition total, and quality.
+inventory = {}
+add_starter_placeholder = True
+quality_modes = ["Munition", "Standard", "Masterwork"]
+selected_quality = "Munition"
+selected_item = None
+production_queue = []
+repair_queue = []
+smelt_queue = []
+trade_shipments = []
+
+# name: (slot, tier, workshop, material costs, seconds, metal salvage)
+ITEMS = {
+    "Bronze Leaf Sword": ("Primary Weapon", 1, "Bronze Foundry",
+        {"Copper": 2, "Tin": 1, "Wood": 1}, 8, 1),
+    "Bronze Spear": ("Primary Weapon", 1, "Bronze Foundry",
+        {"Copper": 1, "Tin": 1, "Wood": 2}, 5, 1),
+    "Self-Bow": ("Primary Weapon", 1, "Fletcher",
+        {"Wood": 3, "Leather": 1}, 6, 0),
+    "Wicker Shield": ("Shield", 1, "Bronze Foundry",
+        {"Wood": 3, "Leather": 1}, 5, 0),
+    "Bronze Scale Armor": ("Body Armor", 1, "Bronze Foundry",
+        {"Copper": 3, "Leather": 1}, 12, 2),
+    "Iron Spatha": ("Primary Weapon", 2, "Blacksmith",
+        {"Iron Ore": 3, "Wood": 1, "Charcoal": 1}, 12, 2),
+    "Iron Spear": ("Primary Weapon", 2, "Blacksmith",
+        {"Iron Ore": 2, "Wood": 2, "Charcoal": 1}, 9, 2),
+    "Iron Boss Shield": ("Shield", 2, "Blacksmith",
+        {"Iron Ore": 1, "Wood": 3}, 9, 1),
+    "Early Mail": ("Body Armor", 2, "Blacksmith",
+        {"Iron Ore": 4, "Leather": 2, "Charcoal": 1}, 18, 3),
+    "Pattern-Welded Broadsword": ("Primary Weapon", 3, "Pattern Forge",
+        {"Refined Iron": 4, "Charcoal": 3, "Wood": 1}, 24, 3),
+    "Winged Spear": ("Primary Weapon", 3, "Pattern Forge",
+        {"Refined Iron": 2, "Wood": 2, "Charcoal": 2}, 18, 2),
+    "Mail Hauberk": ("Body Armor", 3, "Pattern Forge",
+        {"Refined Iron": 6, "Leather": 2, "Charcoal": 2}, 30, 5),
+    "Longbow": ("Primary Weapon", 3, "Bowyer Guild",
+        {"Wood": 5, "Leather": 2}, 20, 0),
+    "Longsword": ("Primary Weapon", 4, "Finery Forge",
+        {"High-Carbon Steel": 4, "Wood": 1, "Leather": 1}, 35, 4),
+    "Windlass Crossbow": ("Primary Weapon", 4, "Bowyer Guild",
+        {"High-Carbon Steel": 2, "Wood": 4, "Leather": 1}, 32, 2),
+    "Brigandine": ("Body Armor", 4, "Finery Forge",
+        {"High-Carbon Steel": 5, "Leather": 4}, 38, 5),
+    "Heater Shield": ("Shield", 4, "Finery Forge",
+        {"High-Carbon Steel": 2, "Wood": 3, "Leather": 1}, 24, 2),
+    "Estoc": ("Primary Weapon", 5, "Master Armory",
+        {"Mono-Steel": 4, "Wood": 1, "Leather": 1}, 50, 4),
+    "Pollaxe": ("Primary Weapon", 5, "Master Armory",
+        {"Mono-Steel": 4, "Wood": 2}, 48, 4),
+    "Steel Crossbow": ("Primary Weapon", 5, "Master Armory",
+        {"Mono-Steel": 3, "Wood": 4, "Leather": 2}, 55, 3),
+    "Full Plate": ("Body Armor", 5, "Master Armory",
+        {"Mono-Steel": 10, "Leather": 3}, 90, 9),
+    "Armet": ("Helmet", 5, "Master Armory",
+        {"Mono-Steel": 4, "Leather": 1}, 45, 4),
+    "Leather Cap": ("Helmet", 1, "Bronze Foundry",
+        {"Leather": 2}, 4, 0),
+    "Kettle Helm": ("Helmet", 2, "Blacksmith",
+        {"Iron Ore": 2, "Leather": 1, "Charcoal": 1}, 10, 1),
+    "Sallet": ("Helmet", 4, "Finery Forge",
+        {"High-Carbon Steel": 2, "Leather": 1}, 26, 2)
+}
+
+# Visible kit: name -> (slot, gear tier, is_ranged). Tiers drive the look and the stats.
+GEAR = {
+    "Wooden Spear": ("weapon", 1, False), "Iron Dagger": ("weapon", 1, False),
+    "Bronze Leaf Sword": ("weapon", 1, False), "Bronze Spear": ("weapon", 1, False),
+    "Iron Spatha": ("weapon", 2, False), "Iron Spear": ("weapon", 2, False),
+    "Pattern-Welded Broadsword": ("weapon", 3, False), "Winged Spear": ("weapon", 3, False),
+    "Longsword": ("weapon", 4, False), "Estoc": ("weapon", 5, False),
+    "Pollaxe": ("weapon", 5, False),
+    "Self-Bow": ("weapon", 1, True), "Longbow": ("weapon", 3, True),
+    "Windlass Crossbow": ("weapon", 4, True), "Steel Crossbow": ("weapon", 5, True),
+    "Padded Armor": ("armor", 1, False), "Bronze Scale Armor": ("armor", 2, False),
+    "Early Mail": ("armor", 3, False), "Mail Hauberk": ("armor", 4, False),
+    "Brigandine": ("armor", 5, False), "Full Plate": ("armor", 6, False),
+    "Leather Cap": ("helm", 1, False), "Kettle Helm": ("helm", 2, False),
+    "Sallet": ("helm", 3, False), "Armet": ("helm", 4, False),
+    "Wicker Shield": ("shield", 1, False), "Hide Shield": ("shield", 1, False),
+    "Iron Boss Shield": ("shield", 2, False), "Heater Shield": ("shield", 3, False)
+}
+
+MARKET_ITEMS = [
+    ("Wooden Spear", 18, 1), ("Hide Shield", 22, 1),
+    ("Padded Armor", 35, 1), ("Iron Dagger", 42, 2),
+    ("Iron Spear", 55, 2), ("Early Mail", 110, 2),
+    ("Mail Hauberk", 190, 3), ("Windlass Crossbow", 240, 4),
+    ("Brigandine", 260, 4), ("Full Plate", 650, 5)
+]
+
+# -------------------- WORLD MAP / CAMPAIGN ------------------
+
+MAP_W, MAP_H = 9, 6
+CAPITAL = (4, 2)
+FACTIONS = ["Kingdom", "Bandits", "Tribes", "Free Folk"]
+FACTION_COLORS = {"Kingdom": (166, 62, 49), "Bandits": (176, 120, 45),
+                  "Tribes": (130, 85, 150), "Free Folk": (115, 125, 85),
+                  "Realm": (67, 112, 166)}
+# enemy army shape per faction: shares (inf, spear, archer, cav), rank shift,
+# kit-strength shift, tactics penalty, hp, damage, loot multiplier
+FACTION_STYLE = {
+    "Kingdom": {"mix": (0.45, 0.20, 0.25, 0.10), "rank": 0.0, "kit": 0, "tac": 0,
+                "hp": 1.0, "dmg": 1.0, "loot": 1.0, "chief": "Enemy Marshal"},
+    "Bandits": {"mix": (0.55, 0.00, 0.40, 0.05), "rank": -0.8, "kit": -10, "tac": 2,
+                "hp": 0.9, "dmg": 1.05, "loot": 1.6, "chief": "Bandit Chief"},
+    "Tribes": {"mix": (0.55, 0.10, 0.35, 0.00), "rank": 0.2, "kit": -14, "tac": 1,
+               "hp": 0.95, "dmg": 1.15, "loot": 1.2, "chief": "Tribal Warlord"},
+    "Free Folk": {"mix": (0.45, 0.20, 0.25, 0.10), "rank": -0.3, "kit": -4, "tac": 1,
+                  "hp": 1.0, "dmg": 1.0, "loot": 1.0, "chief": "Local Captain"},
+}
+RES_KEYS = ["Gold", "Food", "Wood", "Stone", "Iron Ore"]
+
+def init_tile(t):
+    # Adds the Update 5 fields to a territory (also used to upgrade old saves).
+    t.setdefault("faction", "Free Folk")
+    t.setdefault("stock", {k: 0.0 for k in RES_KEYS})
+    t.setdefault("raid", 0.0)
+    t.setdefault("raid_faction", "Bandits")
+    t.setdefault("raid_strength", 14)
+    t.setdefault("cv_timer", random.uniform(0, 30))
+    t.setdefault("res", "Wood")
+    t.setdefault("house", "")
+    t.setdefault("terrain", random.choice(["plains", "plains", "forest", "hills", "marsh"]))
+    t.setdefault("guard_mode", "GARRISON")
+    t.setdefault("defending", False)
+    t.setdefault("invade", False)
+    t.setdefault("raid_house", "Red March")
+    t.setdefault("settle", None)
+    return t
+
+def make_territories():
+    rows = []
+    for yy in range(MAP_H):
+        row = []
+        for xx in range(MAP_W):
+            dist = abs(xx - CAPITAL[0]) + abs(yy - CAPITAL[1])
+            st = int(clamp_i(10 + dist * 3.2 + random.randint(-3, 5), 10, 45))
+            row.append(init_tile({"owner": 0, "name": f"Land {xx+1}-{yy+1}",
+                        "gold": random.randint(10, 35),
+                        "food": random.randint(10, 30),
+                        "strength": st,
+                        "faction": random.choice(["Bandits", "Bandits", "Tribes",
+                                                  "Tribes", "Free Folk"]),
+                        "res": random.choice(["Wood", "Stone", "Iron Ore"])}))
+        rows.append(row)
+    cx, cy = CAPITAL
+    rows[cy][cx]["owner"] = 1
+    rows[cy][cx]["name"] = "Valoria"
+    rows[cy][cx]["faction"] = "Realm"
+    rows[cy][cx]["strength"] = 5
+    for xx, yy in [(0, 0), (1, 0), (8, 0), (7, 1), (0, 5), (8, 5), (7, 5), (1, 5)]:
+        t = rows[yy][xx]
+        t["owner"] = 2
+        t["faction"] = "Kingdom"
+        t["house"] = "Red March" if xx <= 1 else "Black Reach"
+        t["strength"] = min(48, t["strength"] + 6)
+        t["name"] = random.choice(
+            ["Ironhold", "Dreadmoor", "Ravenfell", "Blackridge", "Stormwatch"])
+    return rows
+
+def clamp_i(v, lo, hi):
+    return max(lo, min(hi, v))
+
+territories = make_territories()
+selected_tile = (4, 3)
+
+# -------------------- BATTLE STATE --------------------------
+
+WORLD_W, WORLD_H = 1000, 520
+FIELD = pygame.Rect(0, 104, 960, 368)
+DEPLOY_TIME = 6.0
+SPEAR_HOLD = 22.0
+SIM_DT = 1.0 / 30.0
+ARROW_SPEED = 300.0
+battle = None
+battle_report = None
+battle_paused = False
+battle_speed = 1
+battle_acc = 0.0
+cam = {"x": WORLD_W / 2.0, "y": WORLD_H / 2.0, "zoom": 0.7}
+
+# -------------------- UPDATE 5 STATE ------------------------
+
+TAX_LEVELS = [("None", 0.0, 5), ("Low", 0.6, 15), ("Fair", 1.0, 30),
+              ("High", 1.6, 60), ("Crushing", 2.4, 90)]   # name, gold mult, unrest target
+tax_rate = 2
+unrest = 12.0
+escort_level = 1
+convoys = []
+contracts = []
+away = []
+contract_timer = 0.0
+raid_timer = 0.0
+price_event = None
+price_timer = 40.0
+event_log = []
+export_flags = set()
+ROSTER_READY = False
+quota_pick = 0
+quota_scroll = 0
+quota_dd = False
+quota_dd_slot = 0
+quota_dd_page = 0
+
+# -------------------- UI HELPERS ----------------------------
+
+buttons = {}
+blockers = []
+
+def notify(text, duration=3.0):
+    global message, message_timer
+    if mute_sim:
+        return
+    message, message_timer = text, duration
+
+_text_cache = {}
+
+def render_text(text, color, f):
+    # Rendering fonts is slow on phones, so every distinct line is rendered once.
+    key = (text, color, id(f))
+    img = _text_cache.get(key)
+    if img is None:
+        if len(_text_cache) > 1200:
+            _text_cache.clear()
+        img = f.render(text, True, color)
+        _text_cache[key] = img
+    return img
+
+def draw_text(text, x, y, color=None, f=None):
+    canvas.blit(render_text(str(text), color or COLORS["white"], f or FONT),
+                (int(x), int(y)))
+
+def button(key, label, x, y, w, h, color=None, f=SMALL):
+    rect = pygame.Rect(x, y, w, h)
+    pygame.draw.rect(canvas, color or COLORS["panel2"], rect, border_radius=6)
+    pygame.draw.rect(canvas, COLORS["gold"], rect, 2, border_radius=6)
+    img = render_text(label, COLORS["white"], f)
+    canvas.blit(img, img.get_rect(center=rect.center))
+    buttons[key] = rect
+
+def panel(rect, color=None):
+    r = pygame.Rect(rect)
+    pygame.draw.rect(canvas, color or COLORS["panel"], r, border_radius=8)
+    return r
+
+def clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+def wrap_text(text, width):
+    lines, cur = [], ""
+    for word in text.split():
+        if cur and len(cur) + len(word) + 1 > width:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = (cur + " " + word).strip()
+    if cur:
+        lines.append(cur)
+    return lines
+
+def cost_text(cost):
+    return ", ".join(f"{v} {k}" for k, v in cost.items())
+
+def screen_to_canvas(pos):
+    return (pos[0] / SCALE_X, pos[1] / SCALE_Y)
+
+def touch_to_canvas(event):
+    return screen_to_canvas((event.x * SCREEN_W, event.y * SCREEN_H))
+
+def can_pay(cost):
+    if mods["free"]:
+        return True
+    return all(resources.get(k, 0) >= v for k, v in cost.items())
+
+def pay(cost):
+    if mods["free"]:
+        return
+    for k, v in cost.items():
+        resources[k] -= v
+
+# -------------------- INVENTORY -----------------------------
+
+def inventory_count():
+    return sum(entry["count"] for entry in inventory.values())
+
+def add_item(name, count=1, condition=100, quality="Standard"):
+    if count <= 0:
+        return
+    if name not in inventory:
+        inventory[name] = {"count": 0, "condition_total": 0,
+                           "quality": quality}
+    entry = inventory[name]
+    old_total = entry["condition_total"]
+    entry["condition_total"] += condition * count
+    entry["count"] += count
+    entry["quality"] = quality
+    return old_total
+
+if add_starter_placeholder:
+    add_item("Iron Spear", 8, 100, "Standard")
+    add_item("Wicker Shield", 8, 100, "Munition")
+    add_item("Padded Armor", 4, 100, "Standard")
+
+def average_condition(name):
+    e = inventory.get(name)
+    if not e or e["count"] <= 0:
+        return 0
+    return int(e["condition_total"] / e["count"])
+
+def remove_item(name, count=1):
+    e = inventory.get(name)
+    if not e or e["count"] < count:
+        return False
+    avg = average_condition(name)
+    e["count"] -= count
+    e["condition_total"] -= avg * count
+    if e["count"] <= 0:
+        del inventory[name]
+    return True
+
+def used_capacity():
+    # Large armor pieces consume more rack space than small weapons.
+    total = 0
+    for name, entry in inventory.items():
+        slot = ITEMS.get(name, ("", 1, "", {}, 0, 0))[0]
+        weight = 3 if slot in ("Body Armor",) else 2 if slot == "Helmet" else 1
+        total += entry["count"] * weight
+    return total
+
+def tier_unlocked(tier):
+    return tier <= tech_tier
+
+def workshop_available(workshop):
+    return buildings.get(workshop, 0) > 0
+
+def equipment_available(name):
+    if name in ITEMS:
+        return ITEMS[name][1] <= tech_tier and workshop_available(ITEMS[name][2])
+    return True
+
+# -------------------- CONSTRUCTION --------------------------
+
+def recount():
+    # Recompute building totals and every stat that depends on them.
+    # Only finished buildings that are not badly damaged are functional.
+    global population_cap, rack_capacity, troop_capacity, training_cap
+    for k in buildings:
+        buildings[k] = 0
+        blevels[k] = 0
+    for row in settlement:
+        for t in row:
+            if t and t["build_left"] <= 0 and t["condition"] >= 30 \
+                    and t["kind"] in buildings:
+                buildings[t["kind"]] += 1
+                blevels[t["kind"]] += t["level"]
+    population_cap = 25 + 10 * blevels["House"] + 25 * blevels["Manor"]
+    rack_capacity = 60 + 120 * blevels["Armory"] + 200 * blevels["Master Armory"]
+    troop_capacity = 30 * blevels["Barracks"] + 10 * blevels["Town Hall"]
+    training_cap = (5 if buildings["Royal Drill Hall"] else 4 if buildings["Town Garrison"]
+                    else 2 if buildings["Muster Yard"] else 1 if buildings["Barracks"] else 0)
+
+recount()
+
+def count_kind(kind):
+    return sum(1 for row in settlement for t in row if t and t["kind"] == kind)
+
+def upgrade_cost(kind, level):
+    factor = 0.4 + 0.8 * level
+    return {k: max(1, int(v * factor)) for k, v in BUILDINGS[kind]["cost"].items()}
+
+def start_construction(kind, x, y):
+    info = BUILDINGS.get(kind)
+    if info is None or settlement[y][x] is not None:
+        notify("That tile is not available.")
+        return False
+    if "limit" in info and count_kind(kind) >= info["limit"]:
+        notify(f"Only {info['limit']} {kind} allowed.")
+        return False
+    if not can_pay(info["cost"]):
+        notify("Not enough resources: " + cost_text(info["cost"]))
+        return False
+    pay(info["cost"])
+    settlement[y][x] = make_tile(kind, False)
+    notify(f"Construction of {kind} has begun.")
+    return True
+
+def start_upgrade(x, y):
+    t = settlement[y][x]
+    if not t or t["kind"] == "Keep":
+        return
+    info = BUILDINGS[t["kind"]]
+    if t["build_left"] > 0 or t["upgrade_left"] > 0:
+        notify("This building is already being worked on.")
+        return
+    if t["level"] >= info["max"]:
+        notify(t["kind"] + " is at its maximum level.")
+        return
+    cost = upgrade_cost(t["kind"], t["level"])
+    if not can_pay(cost):
+        notify("Upgrade needs: " + cost_text(cost))
+        return
+    pay(cost)
+    t["upgrade_total"] = t["upgrade_left"] = info["time"] * (t["level"] + 1) * 0.8
+    notify(f"Upgrading {t['kind']} to level {t['level'] + 1}.")
+
+def repair_building(x, y):
+    t = settlement[y][x]
+    if not t:
+        return
+    if t["condition"] >= 100:
+        notify("This building is in perfect condition.")
+        return
+    cost = {"Wood": 10 + 5 * t["level"], "Stone": 10}
+    if not can_pay(cost):
+        notify("Repair needs: " + cost_text(cost))
+        return
+    pay(cost)
+    t["condition"] = 100
+    recount()
+    notify(t["kind"] + " repaired.")
+
+def demolish_building(x, y):
+    t = settlement[y][x]
+    if not t or t["kind"] == "Keep":
+        notify("The Keep cannot be demolished.")
+        return
+    cost = BUILDINGS[t["kind"]]["cost"]
+    refund = {}
+    for k, v in cost.items():
+        amount = int(v * t["level"] * 0.5)
+        if amount > 0:
+            resources[k] += amount
+            refund[k] = amount
+    settlement[y][x] = None
+    recount()
+    notify(f"{t['kind']} demolished. Recovered: " + (cost_text(refund) or "nothing"))
+
+def damage_buildings(count, lo, hi):
+    done = [(x, y) for y in range(SET_H) for x in range(SET_W)
+            if settlement[y][x] and settlement[y][x]["build_left"] <= 0
+            and settlement[y][x]["kind"] != "Keep"]
+    lines = []
+    for (x, y) in random.sample(done, min(count, len(done))):
+        t = settlement[y][x]
+        loss = random.randint(lo, hi)
+        t["condition"] = max(0, t["condition"] - loss)
+        lines.append(f"{t['kind']} condition -{loss}%")
+    recount()
+    return lines
+
+def update_construction(dt):
+    speed = 1.0 + 0.15 * blevels["Town Hall"]
+    changed = False
+    for row in settlement:
+        for t in row:
+            if not t:
+                continue
+            if t["build_left"] > 0:
+                t["build_left"] -= dt * speed
+                if t["build_left"] <= 0:
+                    t["build_left"] = 0
+                    changed = True
+                    notify(t["kind"] + " construction complete.")
+                    play_sound("build", 0.6)
+            elif t["upgrade_left"] > 0:
+                t["upgrade_left"] -= dt * speed
+                if t["upgrade_left"] <= 0:
+                    t["upgrade_left"] = 0
+                    t["level"] += 1
+                    changed = True
+                    notify(f"{t['kind']} upgraded to level {t['level']}.")
+                    play_sound("build", 0.6)
+    if changed:
+        recount()
+
+# -------------------- ECONOMY -------------------------------
+
+def building_production():
+    pop_income = collect_taxes()
+    lm = labor_mult()
+    resources["Food"] += int(round((blevels["Farm"] * 4 + blevels["Granary"] * 3) * lm))
+    resources["Gold"] += pop_income
+    resources["Wood"] += max(1, int(round(max(1, blevels["Farm"]) * lm)))
+    resources["Stone"] += max(1, int(round(max(1, buildings.get("Workshop", 0) // 2) * lm)))
+    resources["Leather"] += (blevels["Farm"] + 1) // 2          # herds: hides come with the farms
+    resources["Charcoal"] += 1 + blevels["Farm"] // 3            # woodcutters always burn some charcoal
+    resources["Tin"] += (blevels["Mine"] + 1) // 2
+    resources["Wood"] += int(round(blevels["Lumber Camp"] * 5 * lm))
+    resources["Charcoal"] += 2 * blevels["Lumber Camp"]
+    resources["Stone"] += int(round(blevels["Mine"] * 3 * lm))
+    resources["Iron Ore"] += int(round(blevels["Mine"] * 2 * lm))
+    resources["Copper"] += blevels["Mine"]
+    resources["Iron Ore"] += buildings.get("Bloomery", 0)
+    resources["Copper"] += buildings.get("Bronze Foundry", 0)
+    resources["Tin"] += (buildings.get("Bronze Foundry", 0) + 1) // 2
+    resources["Charcoal"] += buildings.get("Blast Furnace", 0)
+    # Metallurgy chain: raw materials become progressively better stock.
+    if buildings.get("Bloomery", 0) and resources["Iron Ore"] >= 2 and resources["Charcoal"] >= 1:
+        batches = min(buildings["Bloomery"], resources["Iron Ore"] // 2, resources["Charcoal"])
+        resources["Iron Ore"] -= batches * 2
+        resources["Charcoal"] -= batches
+        resources["Refined Iron"] += batches
+    if buildings.get("Finery Forge", 0) and resources["Refined Iron"] >= 2 and resources["Charcoal"] >= 2:
+        batches = min(buildings["Finery Forge"], resources["Refined Iron"] // 2, resources["Charcoal"] // 2)
+        resources["Refined Iron"] -= batches * 2
+        resources["Charcoal"] -= batches * 2
+        resources["High-Carbon Steel"] += batches
+    if buildings.get("Blast Furnace", 0) and resources["High-Carbon Steel"] >= 2 and resources["Charcoal"] >= 3:
+        batches = min(buildings["Blast Furnace"], resources["High-Carbon Steel"] // 2, resources["Charcoal"] // 3)
+        resources["High-Carbon Steel"] -= batches * 2
+        resources["Charcoal"] -= batches * 3
+        resources["Mono-Steel"] += batches
+
+economy_timer = 0.0
+year_timer = 0.0
+quota_timer = 0.0
+
+def update_economy(dt):
+    global economy_timer, population
+    economy_timer += dt
+    if economy_timer < 5:
+        return
+    economy_timer -= 5
+    if population < population_cap and resources["Food"] >= 3 and unrest < 70:
+        population += 1
+    # People and the standing army both eat.
+    consumption = max(1, population // 15) + army_total() // 10
+    if resources["Food"] < consumption:
+        resources["Food"] = 0
+        if population > 5:
+            population -= 1
+            notify("Famine! Your people are starving.")
+    else:
+        resources["Food"] -= consumption
+    building_production()
+    realm_tick()
+    # Upkeep: army wages and stored equipment.
+    upkeep = army_total() // 20
+    if inventory_count() > 0:
+        upkeep += used_capacity() // 100
+    resources["Gold"] = max(0, resources["Gold"] - upkeep)
+
+# -------------------- ARMORY PRODUCTION ---------------------
+
+def craft_item(name):
+    if name not in ITEMS:
+        notify("That item cannot be crafted domestically.")
+        return
+    slot, tier, workshop, cost, seconds, metal = ITEMS[name]
+    if tier > tech_tier:
+        notify("Research the required material tier first.")
+        return
+    if not workshop_available(workshop):
+        notify("Build the required workshop: " + workshop)
+        return
+    if used_capacity() >= rack_capacity:
+        notify("Armory racks are full. Build another Armory.")
+        return
+    multiplier = {"Munition": 0.7, "Standard": 1.0, "Masterwork": 3.0}[selected_quality]
+    actual_cost = dict(cost)
+    if selected_quality == "Masterwork":
+        actual_cost["Gold"] = actual_cost.get("Gold", 0) + 25
+        if population < 30:
+            notify("Masterwork requires a larger skilled workforce.")
+            return
+    if not can_pay(actual_cost):
+        notify("Missing for " + name + ": " + missing_text(actual_cost))
+        return
+    pay(actual_cost)
+    duration = max(3, seconds * multiplier)
+    production_queue.append({"name": name, "time": duration,
+                             "total": duration, "quality": selected_quality,
+                             "condition": 100})
+    notify(name + " added to production queue.")
+
+def update_production(dt):
+    for job in production_queue[:]:
+        job["time"] -= dt
+        if job["time"] <= 0:
+            if used_capacity() < rack_capacity:
+                add_item(job["name"], 1, job["condition"], job["quality"])
+                notify("Crafted: " + job["name"])
+            else:
+                notify("Production finished, but Armory is full.")
+                job["time"] = 1
+                continue
+            production_queue.remove(job)
+
+def repair_item(name):
+    if name not in inventory:
+        return
+    cond = average_condition(name)
+    if cond >= 100:
+        notify("This equipment is already battle-ready.")
+        return
+    cost = {"Iron Ore": 1, "Leather": 1}
+    if not can_pay(cost):
+        notify("Repair requires 1 Iron Ore and 1 Leather.")
+        return
+    pay(cost)
+    inventory[name]["condition_total"] = inventory[name]["count"] * 100
+    notify(name + " repaired to 100%.")
+
+def damage_inventory_item(name, amount):
+    # Returns a short report line describing the damage.
+    if name not in inventory:
+        return ""
+    e = inventory[name]
+    avg = average_condition(name)
+    new_cond = max(0, avg - amount)
+    e["condition_total"] = new_cond * e["count"]
+    if new_cond == 0:
+        if name not in smelt_queue:
+            smelt_queue.append(name)
+        return name + " shattered (sent to salvage)"
+    return f"{name} condition {avg}% -> {new_cond}%"
+
+def smelt_item(name):
+    if name not in inventory:
+        return
+    slot, tier, workshop, cost, seconds, metal = ITEMS.get(
+        name, ("", 1, "", {}, 0, 0))
+    count = inventory[name]["count"]
+    if metal <= 0:
+        notify("This item has no recoverable metal.")
+        return
+    remove_item(name, count)
+    recovered = max(1, int(metal * count * 0.35))
+    resources["Iron Ore"] += recovered
+    notify(f"Smelted {count} {name}; recovered {recovered} metal.")
+
+def buy_market_item(name, price, tier):
+    if resources["Gold"] < price:
+        notify("Not enough gold.")
+        return
+    if used_capacity() >= rack_capacity:
+        notify("Armory is full.")
+        return
+    resources["Gold"] -= price
+    add_item(name, 1, 100, "Imported")
+    notify("Purchased " + name)
+
+def import_item(name, price, tier):
+    # Caravan import: one tier above domestic research is allowed.
+    if tier > tech_tier + 1:
+        notify("Caravans can only import one tier above your research.")
+        return
+    total_price = int(price * 1.5)
+    if resources["Gold"] < total_price:
+        notify("Not enough gold for import contract.")
+        return
+    resources["Gold"] -= total_price
+    trade_shipments.append({"name": name, "turns": 3, "price": total_price})
+    notify("Caravan contracted. Delivery in 3 economy turns.")
+
+def update_trade():
+    for shipment in trade_shipments[:]:
+        shipment["turns"] -= 1
+        if shipment["turns"] <= 0:
+            if used_capacity() < rack_capacity:
+                add_item(shipment["name"], 1, 100, "Imported")
+                trade_shipments.remove(shipment)
+                notify("Caravan delivered " + shipment["name"])
+            else:
+                shipment["turns"] = 1
+
+# -------------------- MANPOWER / RECRUITMENT ----------------
+
+def army_total():
+    return sum(army.values())
+
+def available_population():
+    return max(0, population - army_total())
+
+def capacity_left():
+    return max(0, troop_capacity - army_total())
+
+def recruit_unlocked(unit):
+    return buildings.get(RECRUIT[unit]["needs"], 0) > 0
+
+def recruit(unit, amount=1):
+    info = RECRUIT[unit]
+    gold, food = info["cost"]
+    if not recruit_unlocked(unit):
+        notify("Build and finish a " + info["needs"] + " first.")
+        return
+    if capacity_left() <= 0:
+        notify("Troop capacity reached. Upgrade or build Barracks.")
+        return
+    if available_population() <= 0:
+        notify("Not enough available population.")
+        return
+    n = min(amount, available_population(), capacity_left())
+    n = min(n, resources["Gold"] // gold, resources["Food"] // food)
+    if n <= 0:
+        notify("Not enough gold or food.")
+        return
+    resources["Gold"] -= gold * n
+    resources["Food"] -= food * n
+    add_soldiers(unit, 1, n)
+    notify(f"Recruited {n} {unit}.")
+
+def army_strength():
+    base = army["Infantry"] * 5 + army["Archers"] * 4
+    base += army["Spearmen"] * 6 + army["Cavalry"] * 9
+    rank_bonus = sum(c * r for k in army for r, c in enumerate(ranks[k])) // 4
+    gear_bonus = inventory_count() // 4
+    return base + rank_bonus + gear_bonus
+
+# -------------------- RANKS / DRILL -------------------------
+
+def sync_army():
+    if ROSTER_READY:
+        sync_roster()
+    for k in army:
+        army[k] = sum(ranks[k])
+
+def add_soldiers(kind, rank, n):
+    ranks[kind][rank] += n
+    sync_army()
+
+def remove_soldiers(kind, rank, n):
+    n = max(0, min(n, ranks[kind][rank]))
+    ranks[kind][rank] -= n
+    sync_army()
+    return n
+
+def avg_rank(kind):
+    total = sum(ranks[kind])
+    return sum(r * c for r, c in enumerate(ranks[kind])) / float(total) if total else 0.0
+
+def rank_text(kind):
+    return " ".join(f"R{r}:{c}" for r, c in enumerate(ranks[kind]))     # every rank 0-8, even empty
+
+def next_training_building():
+    if training_cap < 2:
+        return "Muster Yard"
+    if training_cap < 4:
+        return "Town Garrison"
+    return "Royal Drill Hall"
+
+def drill(unit, amount):
+    # Promote the lowest-ranked soldiers one rank at a time, up to the training cap.
+    if training_cap <= 0:
+        notify("Build a Barracks before drilling troops.")
+        return
+    done, stuck = 0, False
+    for r in range(0, training_cap):
+        while ranks[unit][r] > 0 and done < amount:
+            g, f = 6 * (r + 1), 2
+            if resources["Gold"] < g or resources["Food"] < f:
+                stuck = True
+                break
+            resources["Gold"] -= g
+            resources["Food"] -= f
+            ranks[unit][r] -= 1
+            ranks[unit][r + 1] += 1
+            done += 1
+        if stuck:
+            break
+    sync_army()
+    if done:
+        notify(f"Drilled {done} {unit} one rank higher.")
+    elif stuck:
+        notify("Not enough gold or food to drill.")
+    else:
+        notify(f"No {unit} can be drilled further. Build a {next_training_building()}.")
+
+def emergency_muster():
+    # Rank 0 militia: no drill time, no gold, but they are poor fighters.
+    n = min(5, available_population(), capacity_left(), resources["Food"] // 5)
+    if n <= 0:
+        notify("Emergency muster needs population, troop capacity and 5 food each.")
+        return
+    resources["Food"] -= 5 * n
+    add_soldiers("Infantry", 0, n)
+    notify(f"{n} peasant militia answered the call.")
+
+# -------------------- KIT (ARMORY -> SOLDIERS) --------------
+
+def quality_class(name):
+    # 0 = poor, 1 = standard, 2 = masterwork
+    e = inventory[name]
+    if e["quality"] == "Masterwork":
+        return 2
+    if e["quality"] in ("Munition", "Captured") or average_condition(name) < 50:
+        return 0
+    return 1
+
+def build_pools():
+    pools = {"armor": [], "helm": [], "shield": [], "melee": [], "ranged": []}
+    for name, e in inventory.items():
+        g = GEAR.get(name)
+        if not g or e["count"] <= 0:
+            continue
+        slot, tier, ranged = g
+        key = slot if slot != "weapon" else ("ranged" if ranged else "melee")
+        pools[key].append([tier, e["count"], quality_class(name)])
+    for p in pools.values():
+        p.sort(key=lambda q: -q[0])
+    return pools
+
+def draw_pool(pool, n=1):
+    for p in pool:
+        if p[1] > 0:
+            p[1] -= min(p[1], n)
+            return (p[0], p[2])
+    return None
+
+def assign_kits(roster):
+    # roster must be sorted by rank (highest first): veterans get the best gear.
+    pools = build_pools()
+    for r in roster:
+        n = r.get("weight", 1)
+        kind = r["kind"]
+        armor = draw_pool(pools["armor"], n) or (1, 1)
+        helm = draw_pool(pools["helm"], n) or (0, 1)
+        shield = (draw_pool(pools["shield"], n) if kind in ("Infantry", "Spearmen") else None) or (0, 1)
+        weapon = draw_pool(pools["ranged" if kind == "Archers" else "melee"], n) or (0, 1)
+        r["kit"] = {"armor": armor, "helm": helm, "shield": shield, "weapon": weapon}
+
+_kit_cache = {"key": None, "val": None}
+
+def kit_summary():
+    key = (tuple(sorted((n, e["count"], e["quality"]) for n, e in inventory.items())),
+           tuple(tuple(v) for v in ranks.values()))
+    if _kit_cache["key"] == key:
+        return _kit_cache["val"]
+    roster = []
+    for k in army:
+        for r in range(8, -1, -1):
+            roster.extend({"kind": k, "rank": r, "weight": 1} for _ in range(ranks[k][r]))
+    roster.sort(key=lambda x: -x["rank"])
+    assign_kits(roster)
+    out = {"n": len(roster), "armor": 0, "helm": 0, "shield": 0, "weapon": 0}
+    for r in roster:
+        out["armor"] += 1 if r["kit"]["armor"][0] >= 2 else 0
+        out["helm"] += 1 if r["kit"]["helm"][0] >= 1 else 0
+        out["shield"] += 1 if r["kit"]["shield"][0] >= 1 else 0
+        out["weapon"] += 1 if r["kit"]["weapon"][0] >= 1 else 0
+    _kit_cache["key"], _kit_cache["val"] = key, out
+    return out
+
+# -------------------- COMMANDER MOVEMENT --------------------
+
+def update_commander(dt):
+    dx = commander_target[0] - commander_pos[0]
+    dy = commander_target[1] - commander_pos[1]
+    distance = math.hypot(dx, dy)
+    if distance > 0.08:
+        step = min(distance, dt * 1.6)
+        commander_pos[0] += dx / distance * step
+        commander_pos[1] += dy / distance * step
+
+# -------------------- WORLD MAP / CONQUEST -----------------
+
+def adjacent_to_kingdom(x, y):
+    for dx, dy in [(1, 0), (-1, 0), (0, 1), (0, -1)]:
+        nx, ny = x + dx, y + dy
+        if 0 <= nx < MAP_W and 0 <= ny < MAP_H and territories[ny][nx]["owner"] == 1:
+            return True
+    return False
+
+def enemy_force_size(tile):
+    return int(clamp(int(tile["strength"] * 0.7 * progress_mult()), 5, 70))
+
+def start_conquest():
+    x, y = selected_tile
+    tile = territories[y][x]
+    if battle is not None and battle["result"] is None:
+        notify("A battle is already underway.")
+        return
+    if tile["owner"] == 1 or not adjacent_to_kingdom(x, y):
+        notify("Select an unowned adjacent territory.")
+        return
+    if reserve_count() < 3 or resources["Food"] < 20:
+        notify("Need at least 3 soldiers and 20 food.")
+        return
+    resources["Food"] -= 20
+    start_battle(x, y)
+
+# -------------------- AUDIO (SYNTHESIZED) -------------------
+# Every sound is generated in code, so no sound files are needed.
+
+audio = {"ready": False, "ok": False, "rate": 22050, "ch": 1, "sounds": {}}
+mute_sim = False
+duck_timer = 0.0
+
+def _noise():
+    return random.uniform(-1.0, 1.0)
+
+def _sine(f, t):
+    return math.sin(6.283185307 * f * t)
+
+def _saw(f, t):
+    return 2.0 * ((f * t) % 1.0) - 1.0
+
+def _sq(f, t):
+    return 1.0 if (f * t) % 1.0 < 0.5 else -1.0
+
+def _make_sound(fn, dur, vol=0.6):
+    rate = audio["rate"]
+    buf = array.array("h")
+    for i in range(int(rate * dur)):
+        v = fn(i / float(rate)) * vol
+        s = int(max(-1.0, min(1.0, v)) * 32000)
+        buf.append(s)
+        if audio["ch"] == 2:
+            buf.append(s)
+    return pygame.mixer.Sound(buffer=buf.tobytes())
+
+def _impact(surface, weapon):
+    wp = {"blade": 1.0, "spear": 0.8, "arrow": 1.3}[weapon]
+    wl = 0.6 if weapon == "arrow" else 1.0
+    if surface == "flesh":      # heavy wet slash / thump
+        return (lambda t: (_sine(95 * wp, t) * 0.9 + _noise() * 0.25 * math.exp(-t * 40))
+                * math.exp(-t * 22)), 0.16 * wl
+    if surface == "wood":       # sharp wooden crack
+        return (lambda t: (_noise() * 0.8 * math.exp(-t * 60)
+                           + _sine(320 * wp, t) * 0.6 * math.exp(-t * 35))), 0.14 * wl
+    if surface == "mail":       # metallic scrape / rattle
+        return (lambda t: (_noise() * 0.5 * math.exp(-t * 18)
+                           + _sine(1250 * wp + 40 * _sine(30, t), t) * 0.5 * math.exp(-t * 20))), 0.22 * wl
+    # plate: high ringing clang
+    return (lambda t: (_sine(1800 * wp, t) + 0.7 * _sine(2750 * wp, t)
+                       + 0.5 * _sine(3520 * wp, t)) * 0.35 * math.exp(-t * 9)), 0.4 * wl
+
+def _horn(f0, f1, dur):
+    def fn(t):
+        f = f0 + (f1 - f0) * min(1.0, t / max(0.01, dur - 0.2))
+        env = min(1.0, t / 0.05) * min(1.0, max(0.0, (dur - t) / 0.2))
+        vib = 1.0 + 0.01 * _sine(6, t)
+        return (_saw(f * vib, t) * 0.5 + _sq(f * 0.5, t) * 0.25) * env
+    return fn, dur
+
+def _drums(times, freq):
+    def fn(t):
+        v = 0.0
+        for t0 in times:
+            if t >= t0:
+                x = t - t0
+                v += (_sine(freq, x) + _noise() * 0.3 * math.exp(-x * 40)) * math.exp(-x * 9)
+        return v
+    return fn, max(times) + 0.5
+
+def _bugle(notes):
+    def fn(t):
+        for (a, b, f) in notes:
+            if a <= t < b:
+                env = min(1.0, (t - a) / 0.02) * min(1.0, (b - t) / 0.04)
+                return _sq(f, t) * 0.45 * env
+        return 0.0
+    return fn, max(n[1] for n in notes) + 0.05
+
+def build_sounds():
+    snd = audio["sounds"]
+    for surface in ("flesh", "wood", "mail", "plate"):
+        for weapon in ("blade", "spear", "arrow"):
+            fn, dur = _impact(surface, weapon)
+            snd[weapon + "_" + surface] = _make_sound(fn, dur, 0.7)
+    # Command motifs: Charge = rising horn, Hold = triple low drum,
+    # Flank = rapid twin bugle, Retreat = falling horn.
+    fn, dur = _horn(196, 392, 1.1)
+    snd["m_CHARGE"] = _make_sound(fn, dur, 0.5)
+    fn, dur = _drums([0.0, 0.3, 0.6], 70)
+    snd["m_HOLD"] = snd["m_SHIELD WALL"] = _make_sound(fn, dur, 0.8)
+    fn, dur = _bugle([(0.0, 0.15, 523), (0.2, 0.35, 523), (0.4, 0.8, 659)])
+    snd["m_FLANK"] = _make_sound(fn, dur, 0.5)
+    fn, dur = _horn(392, 196, 1.2)
+    snd["m_RETREAT"] = _make_sound(fn, dur, 0.5)
+    fn, dur = _bugle([(0.0, 0.2, 330), (0.25, 0.5, 392)])
+    snd["m_ADVANCE"] = _make_sound(fn, dur, 0.4)
+    # Massed volley boom, cloth flap, and the commander-fall heartbeat and ringing.
+    snd["volley"] = _make_sound(lambda t: (_noise() * 0.6 + _sine(55, t)) * math.exp(-t * 6), 0.45, 0.8)
+    snd["flap"] = _make_sound(lambda t: _noise() * math.exp(-t * 28) * (0.6 + 0.4 * _sine(18, t)), 0.18, 0.5)
+    fn, dur = _drums([0.0, 0.35], 55)
+    snd["heartbeat"] = _make_sound(fn, dur, 0.9)
+    snd["ring"] = _make_sound(lambda t: _sine(3100, t) * 0.25 * math.exp(-t * 2.0), 1.6, 0.5)
+
+def build_sounds2():
+    snd = audio["sounds"]
+    e = math.exp
+    snd["parry"] = _make_sound(lambda t: (_sine(2400, t) * 0.5 + _sine(3600, t) * 0.3 + _noise() * 0.25 * e(-t * 80)) * e(-t * 16), 0.3, 0.6)
+    snd["block"] = _make_sound(lambda t: _sine(150, t) * 0.8 * e(-t * 28) + _noise() * 0.5 * e(-t * 70), 0.2, 0.8)
+    snd["crit"] = _make_sound(lambda t: (_sine(70, t) + _noise() * 0.5 * e(-t * 30)) * e(-t * 14) + _sine(1800, t) * 0.2 * e(-t * 25), 0.3, 0.8)
+    snd["whoosh"] = _make_sound(lambda t: _noise() * math.sin(3.14159 * t / 0.18) * 0.3, 0.18, 0.5)
+    snd["thunder"] = _make_sound(lambda t: (_noise() * 0.7 + _sine(48, t) * 0.6) * e(-t * 1.6) * min(1.0, t * 12), 2.0, 0.7)
+    snd["rain"] = _make_sound(lambda t: _noise() * (0.5 + 0.5 * _sine(2.5, t)) * 0.3 * min(1.0, t * 6) * min(1.0, (2.2 - t) * 6), 2.2, 0.5)
+    fn, dur = _bugle([(0.0, 0.18, 392), (0.22, 0.4, 523), (0.45, 1.0, 659)])
+    snd["horn_backup"] = _make_sound(fn, dur, 0.6)
+    snd["build"] = _make_sound(lambda t: (_sine(660, t) * e(-t * 6) + (_sine(990, t) * e(-(t - 0.12) * 6) if t > 0.12 else 0.0)) * 0.5, 0.7, 0.6)
+    snd["coin"] = _make_sound(lambda t: _sine(1568, t) * e(-t * 14) + (_sine(2093, t) * e(-(t - 0.07) * 12) if t > 0.07 else 0.0), 0.4, 0.4)
+    fn, dur = _bugle([(0.0, 0.12, 392), (0.14, 0.3, 523)])
+    snd["recruit"] = _make_sound(fn, dur, 0.5)
+    snd["click"] = _make_sound(lambda t: _noise() * e(-t * 160) * 0.6 + _sine(900, t) * e(-t * 90) * 0.3, 0.05, 0.5)
+    fn, dur = _drums([0.0, 0.13, 0.26, 0.39], 110)
+    snd["gallop"] = _make_sound(fn, dur, 0.5)
+    fn, dur = _bugle([(0.0, 0.2, 523), (0.25, 0.45, 659), (0.5, 1.1, 784)])
+    snd["victory"] = _make_sound(fn, dur, 0.6)
+    fn, dur = _horn(262, 131, 1.3)
+    snd["defeat"] = _make_sound(fn, dur, 0.5)
+
+def init_audio():
+    if audio["ready"]:
+        return
+    audio["ready"] = True
+    try:
+        pygame.mixer.quit()
+        pygame.mixer.init(22050, -16, 1, 512)
+        info = pygame.mixer.get_init()
+        if not info or info[1] != -16:
+            return
+        audio["rate"], audio["ch"] = info[0], info[2]
+        pygame.mixer.set_num_channels(16)
+        build_sounds()
+        try:
+            build_sounds2()
+        except Exception:
+            pass
+        audio["ok"] = True
+    except Exception:
+        audio["ok"] = False
+        audio["sounds"] = {}
+
+def play_sound(name, vol=1.0):
+    if not (settings["sound"] and audio["ok"]) or mute_sim:
+        return
+    s = audio["sounds"].get(name)
+    if s is not None:
+        try:
+            s.set_volume(clamp(vol * settings.get("sfx_vol", 100) / 100.0, 0.0, 1.0))
+            s.play()
+        except Exception:
+            pass
+
+def zoom_loudness():
+    # Individual fighting is loud when zoomed in and fades out as the view zooms out.
+    return clamp((cam["zoom"] - 0.45) / 0.7, 0.0, 1.0)
+
+def flush_sfx(b):
+    q = b["sfx"]
+    if not q:
+        return
+    vol = zoom_loudness() * (0.25 if duck_timer > 0 else 1.0) * 0.8
+    if vol > 0.03:
+        for name in random.sample(q, min(4, len(q))):
+            play_sound(name, vol)
+    del q[:]
+
+# -------------------- SAVE / LOAD / SETTINGS ----------------
+
+def _base_dir():
+    env = os.environ.get("KAW_SAVE_DIR")
+    if env:
+        return env
+    try:
+        d = os.path.dirname(os.path.abspath(__file__))
+        # Launched through the auto-updater: keep saves OUT of its disposable .cache folder.
+        if os.path.basename(d) == ".cache":
+            d = os.path.dirname(d)
+        return d
+    except NameError:
+        return os.getcwd()
+
+SAVE_DIR = _base_dir()
+SAVE_SLOTS = ["s1", "s2", "s3"]
+AUTO_SLOTS = ["a1", "a2", "a3"]
+SAVE_FILES = {k: os.path.join(SAVE_DIR, f"kaw_{k}.json") for k in SAVE_SLOTS + AUTO_SLOTS}
+LEGACY_FILES = {"s1": os.path.join(SAVE_DIR, "kaw_save.json"),
+                "a1": os.path.join(SAVE_DIR, "kaw_autosave.json")}
+SETTINGS_FILE = os.path.join(SAVE_DIR, "kaw_settings.json")
+autosave_timer = 0.0
+version_taps = [0, 0]          # [tap count, time of last tap]
+
+def battle_in_progress():
+    return battle is not None and battle["result"] is None
+
+def snapshot():
+    return {
+        "version": 2, "time": time.time(), "modded": mods["modded"],
+        "year": year, "year_timer": year_timer, "economy_timer": economy_timer,
+        "population": population, "resources": resources,
+        "settlement": settlement, "army": army, "ranks": ranks,
+        "commander": commander, "tech_tier": tech_tier,
+        "inventory": inventory, "quality": selected_quality,
+        "production_queue": production_queue, "smelt_queue": smelt_queue,
+        "repair_queue": repair_queue,
+        "trade_shipments": trade_shipments, "quota_targets": quota_targets,
+        "territories": territories, "selected_tile": list(selected_tile),
+        "commander_pos": commander_pos,
+        "tax_rate": tax_rate, "unrest": unrest, "escort_level": escort_level,
+        "convoys": convoys, "contracts": contracts, "price_event": price_event,
+        "export_flags": sorted(export_flags),
+        "away": away, "roster": roster, "next_sid": next_sid,
+        "legions": legions, "hired": hired, "candidates": candidates,
+        "next_cmd": next_cmd, "next_legion": next_legion, "playtime": playtime,
+        "next_cv": next_cv, "tutorial": tutorial_done, "escort_size": escort_size, "version": 3,
+        "team_colors": team_colors, "recruit_targets": recruit_targets, "duty_targets": duty_targets
+    }
+
+def apply_snapshot(d):
+    global year, year_timer, economy_timer, population, tech_tier
+    global selected_quality, selected_tile, battle, sel_tile, selected_item
+    global tax_rate, unrest, escort_level, price_event, price_timer, next_sid
+    global ROSTER_READY, next_cmd, next_legion, playtime, next_cv, sel_legion, escort_size
+    year = int(d["year"])
+    year_timer = float(d.get("year_timer", 0.0))
+    economy_timer = float(d.get("economy_timer", 0.0))
+    population = int(d["population"])
+    tech_tier = int(d.get("tech_tier", 0))
+    selected_quality = d.get("quality", "Munition")
+    for target, key in ((resources, "resources"), (army, "army"),
+                        (inventory, "inventory"), (quota_targets, "quota_targets")):
+        target.clear()
+        target.update(d[key])
+    ranks.clear()
+    ranks.update({k: list(v) for k, v in d["ranks"].items()})
+    commander.clear()
+    commander.update({"name": "Lord Aldric", "level": 1, "xp": 0})
+    commander.update(d["commander"])
+    if commander.get("style") not in STYLES:
+        commander["style"] = random.choice(STYLE_LIST)
+    for y in range(SET_H):
+        for x in range(SET_W):
+            settlement[y][x] = d["settlement"][y][x]
+    production_queue[:] = d.get("production_queue", [])
+    smelt_queue[:] = d.get("smelt_queue", [])
+    trade_shipments[:] = d.get("trade_shipments", [])
+    terr = d["territories"]
+    if len(terr) != MAP_H or len(terr[0]) != MAP_W:
+        terr = make_territories()          # very old, smaller world
+        notify("Old save: the world map had to be rebuilt.", 5.0)
+    for row in terr:
+        for tl in row:
+            init_tile(tl)
+    territories[:] = terr
+    selected_tile = tuple(d.get("selected_tile", CAPITAL))
+    tax_rate = int(d.get("tax_rate", 2))
+    unrest = float(d.get("unrest", 12.0))
+    escort_level = int(d.get("escort_level", 1))
+    convoys[:] = d.get("convoys", []) if terr is d["territories"] else []
+    contracts[:] = d.get("contracts", [])
+    away[:] = d.get("away", []) if terr is d["territories"] or True else []
+    price_event = d.get("price_event")
+    price_timer = 60.0
+    export_flags.clear()
+    export_flags.update(d.get("export_flags", []))
+    del event_log[:]
+    commander_pos[:] = d.get("commander_pos", [5.0, 4.0])
+    commander_target[:] = commander_pos
+    ROSTER_READY = False
+    roster[:] = d.get("roster", [])
+    for s in roster:
+        s.setdefault("inj", 0.0)
+        s.setdefault("duty", "reserve")
+        s.setdefault("sk", 0)
+        s.setdefault("di", 0)
+        s.setdefault("skxp", 0.0)
+        s.setdefault("dixp", 0.0)
+    legions[:] = d.get("legions", [])
+    hired[:] = d.get("hired", [])
+    candidates[:] = d.get("candidates", [])
+    if not candidates:
+        refresh_candidates()
+    next_cmd = int(d.get("next_cmd", 1 + max([c["id"] for c in hired + candidates] or [0])))
+    next_legion = int(d.get("next_legion", 1 + max([g["id"] for g in legions] or [0])))
+    next_cv = int(d.get("next_cv", 1000))
+    playtime = float(d.get("playtime", 0.0))
+    sel_legion = legions[0]["id"] if legions else None
+    pings[:] = []
+    tutorial_done.clear()
+    tutorial_done.update(d.get("tutorial", {}))
+    team_colors.update({"sec": 0, "grd": 0, "leg": 0})
+    team_colors.update({k: int(v) for k, v in d.get("team_colors", {}).items() if k in team_colors})
+    recruit_targets.update({k: 0 for k in recruit_targets})
+    recruit_targets.update({k: int(v) for k, v in d.get("recruit_targets", {}).items() if k in recruit_targets})
+    duty_targets.clear()
+    duty_targets.update({k: int(v) for k, v in d.get("duty_targets", {}).items()})
+    escort_size = int(d.get("escort_size", 5))
+    if escort_size not in ESCORT_SIZES:
+        escort_size = 5
+    for cv in convoys:
+        cv["hold"] = False
+        cv.setdefault("id", new_cv_id())
+    for L in legions:
+        L.setdefault("stance", "BALANCED")
+        L.setdefault("ready", False)
+        L.setdefault("done", 0)
+    for s in roster:
+        fix_look(s.get("look"), s.get("name", ""))
+    for c in hired + candidates:
+        fix_look(c.get("look"), c.get("name", ""))
+    next_sid = int(d.get("next_sid", 1 + max([s["id"] for s in roster] or [0])))
+    battle = None
+    sel_tile = None
+    selected_item = None
+    repair_queue[:] = d.get("repair_queue", [])
+    recount()
+    ROSTER_READY = True
+    sync_army()
+    audit_duties()                       # old territory squads and orphaned posts return to reserve
+
+INITIAL_JSON = None   # taken in the main section once every table exists
+
+def new_game():
+    global state, game_started
+    global autosave_timer, playtime
+    d = json.loads(INITIAL_JSON)
+    autosave_timer = 0.0
+    playtime = 0.0
+    d["territories"] = make_territories()
+    d["roster"] = []
+    d["next_sid"] = 1
+    d["legions"], d["hired"], d["candidates"], d["playtime"] = [], [], [], 0.0
+    apply_snapshot(d)
+    refresh_candidates()
+    commander["style"] = random.choice(STYLE_LIST)
+    mods["modded"] = False
+    mods["free"] = mods["god"] = mods["win"] = False
+    game_started = True
+    state = "KINGDOM"
+    notify("A new reign begins.")
+
+def _bak(path):
+    return path + ".bak"
+
+def _read_json(path):
+    try:
+        with open(path) as fh:
+            d = json.load(fh)
+        if isinstance(d, dict) and "year" in d and "settlement" in d:
+            return d
+    except Exception:
+        pass
+    return None
+
+def read_save(slot):
+    # Newest readable copy: the file itself, else its backup.
+    p = SAVE_FILES[slot]
+    d = _read_json(p) or _read_json(_bak(p))
+    if d is None and slot in LEGACY_FILES:
+        d = _read_json(LEGACY_FILES[slot])
+    return d
+
+def migrate_legacy():
+    # Old single-file saves become slot 1 / autosave 1 (never overwriting anything).
+    for slot, old in LEGACY_FILES.items():
+        try:
+            if os.path.exists(old) and not os.path.exists(SAVE_FILES[slot]) \
+                    and _read_json(old):
+                with open(old) as src, open(SAVE_FILES[slot], "w") as dst:
+                    dst.write(src.read())
+        except Exception:
+            pass
+
+def autosave_ok():
+    return bool(settings["autosave"] and not mods["active"] and game_started
+                and not battle_in_progress() and playtime >= 20.0)
+
+def pick_auto_slot():
+    best, best_t = None, 1e18
+    for slot in AUTO_SLOTS:
+        d = read_save(slot)
+        t = d.get("time", 0) if d else -1
+        if t < best_t:
+            best, best_t = slot, t
+    return best
+
+def write_slot(slot, data):
+    p = SAVE_FILES[slot]
+    try:
+        os.makedirs(SAVE_DIR, exist_ok=True)
+    except Exception:
+        pass
+    tmp = p + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write(data)
+        fh.flush()
+        try:
+            os.fsync(fh.fileno())
+        except Exception:
+            pass
+    with open(tmp) as fh:                      # read it back before trusting it
+        back = json.load(fh)
+    if back.get("year") is None:
+        raise ValueError("verify failed")
+    if _read_json(p):                          # keep the last good file as a backup
+        os.replace(p, _bak(p))
+    os.replace(tmp, p)
+
+def save_game(slot, quiet=False):
+    if battle_in_progress():
+        if not quiet:
+            notify("Finish the battle before saving.")
+        return False
+    if slot == "auto":
+        slot = pick_auto_slot()
+    elif slot == "manual":
+        slot = "s1"
+    try:
+        write_slot(slot, json.dumps(snapshot()))
+    except Exception as exc:
+        notify("Save failed: " + str(exc)[:60])
+        return False
+    if not quiet:
+        notify(f"Saved to slot {slot[1]}." if slot in SAVE_SLOTS else "Autosaved.")
+    else:
+        notify("Autosaved.", 1.5)
+    return True
+
+def save_summary(slot):
+    if slot == "auto":
+        slot = newest_auto()
+        if not slot:
+            return "empty"
+    d = read_save(slot)
+    if not d:
+        return "empty"
+    stamp = time.strftime("%d %b %H:%M", time.localtime(d.get("time", 0)))
+    pt = int(d.get("playtime", 0) // 60)
+    return f"Year {d.get('year', '?')}, {d.get('population', '?')} people, {pt}m, {stamp}" \
+           + (" [modded]" if d.get("modded") else "")
+
+def newest_auto():
+    best, best_t = None, -1
+    for slot in AUTO_SLOTS:
+        d = read_save(slot)
+        if d and d.get("time", 0) > best_t:
+            best, best_t = slot, d.get("time", 0)
+    return best
+
+def newest_slot():
+    best, best_t = None, -1
+    for slot in SAVE_FILES:
+        d = read_save(slot)
+        if d and d.get("time", 0) > best_t:
+            best, best_t = slot, d.get("time", 0)
+    return best
+
+def load_game(slot):
+    global state, game_started
+    if slot == "auto":
+        slot = newest_auto() or "a1"
+    elif slot == "manual":
+        slot = "s1"
+    d = read_save(slot)
+    if not d:
+        notify("No save in that slot.")
+        return False
+    backup = None
+    if game_started:
+        try:
+            backup = json.dumps(snapshot())
+        except Exception:
+            backup = None
+    try:
+        apply_snapshot(d)
+    except Exception:
+        if backup:                              # never leave a half-loaded world
+            try:
+                apply_snapshot(json.loads(backup))
+            except Exception:
+                pass
+        notify("That save is damaged and could not be loaded.")
+        return False
+    global playtime
+    playtime = max(playtime, 20.0)              # a loaded game may autosave straight away
+    if d.get("modded"):
+        mods["modded"] = True
+    game_started = True
+    state = "KINGDOM"
+    notify("Game loaded.")
+    return True
+
+def save_settings():
+    try:
+        with open(SETTINGS_FILE, "w") as fh:
+            json.dump(settings, fh)
+    except Exception:
+        pass
+
+def load_settings():
+    try:
+        with open(SETTINGS_FILE) as fh:
+            d = json.load(fh)
+        for k in settings:
+            if k in d and type(d[k]) == type(settings[k]):
+                settings[k] = d[k]
+    except Exception:
+        pass
+    if settings["fps"] not in (30, 45, 60):
+        settings["fps"] = 60
+
+load_settings()
+migrate_legacy()
+
+def autosave_tick(dt):
+    global autosave_timer
+    autosave_timer += dt
+    if autosave_timer >= settings["autosave_interval"]:
+        autosave_timer = 0.0
+        if autosave_ok():
+            save_game("auto", True)
+
+# -------------------- MOD MENU (SECRET) ---------------------
+
+def tap_version():
+    # Seven quick taps on the version label unlock the mod menu.
+    now = pygame.time.get_ticks()
+    if now - version_taps[1] > 2500:
+        version_taps[0] = 0
+    version_taps[0] += 1
+    version_taps[1] = now
+    if version_taps[0] >= 7 and not mods["unlocked"]:
+        mods["unlocked"] = True
+        notify("Mod menu unlocked.", 3.0)
+
+def activate_mods():
+    # Opening the mod menu marks the game modded and switches autosave off.
+    mods["active"] = True
+    mods["modded"] = True
+    if settings["autosave"]:
+        settings["autosave"] = False
+        save_settings()
+        notify("Mod menu active: autosave turned off.", 4.0)
+
+def deactivate_mods():
+    mods["active"] = False
+    mods["unlocked"] = False
+    mods["free"] = mods["god"] = mods["win"] = False
+    version_taps[0] = 0
+    notify("Mod menu closed. Saves stay flagged as modded.", 4.0)
+
+def mod_action(key):
+    global tech_tier
+    if key == "MOD_RES":
+        for k in resources:
+            resources[k] += 1000
+        notify("+1000 of every resource.")
+    elif key == "MOD_TECH":
+        tech_tier = len(tech_names) - 1
+        notify("All research unlocked.")
+    elif key == "MOD_BUILD":
+        for row in settlement:
+            for t in row:
+                if t and t["build_left"] > 0:
+                    t["build_left"] = 0.0
+                if t and t["upgrade_left"] > 0:
+                    t["upgrade_left"] = 0.0
+                    t["level"] += 1
+        recount()
+        notify("All construction finished.")
+    elif key == "MOD_TROOPS":
+        for k in army:
+            ranks[k][1] += 10
+        sync_army()
+        notify("+10 soldiers of every type.")
+    elif key == "MOD_PROMOTE":
+        for k in army:
+            for r in range(7, -1, -1):
+                ranks[k][r + 1] += ranks[k][r]
+                ranks[k][r] = 0
+        sync_army()
+        notify("Every soldier promoted one rank.")
+    elif key == "MOD_CMD":
+        commander["level"] = min(10, commander["level"] + 1)
+        commander["xp"] = 0
+        notify(f"Commander is now level {commander['level']}.")
+    elif key == "MOD_CAPTURE":
+        x, y = selected_tile
+        territories[y][x]["owner"] = 1
+        territories[y][x]["faction"] = "Realm"
+        territories[y][x]["raid"] = 0.0
+        notify("Selected territory captured.")
+    elif key in ("MOD_FREE", "MOD_GOD", "MOD_WIN"):
+        name = {"MOD_FREE": "free", "MOD_GOD": "god", "MOD_WIN": "win"}[key]
+        mods[name] = not mods[name]
+        notify(name.upper() + (" on." if mods[name] else " off."))
+
+# -------------------- UPDATE 5: TREASURY, LOGISTICS, CONTRACTS ----
+
+def log_event(text, announce=False):
+    event_log.append(text)
+    del event_log[:-6]
+    if announce:
+        notify(text, 3.5)
+
+# ---- taxes and unrest
+
+def class_counts():
+    pop = civilians()
+    nobles = 1 + 3 * blevels["Manor"]
+    merchants = 2 * blevels["Market"] + pop // 25
+    artisans = (2 * (buildings["Workshop"] + buildings["Blacksmith"] + buildings["Armory"])
+                + pop // 10)
+    peasants = max(0, pop - nobles - merchants - artisans)
+    return {"Peasants": peasants, "Artisans": artisans,
+            "Merchants": merchants, "Nobility": nobles}
+
+CLASS_YIELD = {"Peasants": 0.25, "Artisans": 0.7, "Merchants": 1.6, "Nobility": 3.5}
+
+def unrest_mult():
+    return max(0.4, 1.0 - max(0.0, unrest - 50.0) / 100.0)
+
+def tax_income():
+    cc = class_counts()
+    base = sum(cc[k] * CLASS_YIELD[k] for k in cc)
+    base += 2 * blevels["Town Hall"]
+    return base * TAX_LEVELS[tax_rate][1] * unrest_mult()
+
+def unrest_target():
+    t = TAX_LEVELS[tax_rate][2]
+    t -= min(20, 3 * (blevels["Barracks"] + blevels["Watchtower"] + blevels["Town Hall"]))
+    t -= 4 * blevels["Tavern"] + min(12, 0.2 * sum(1 for s in roster if s["duty"].startswith("grd")))
+    if resources["Food"] < max(3, population // 5):
+        t += 15
+    return clamp(t, 0, 100)
+
+def collect_taxes():
+    return int(round(tax_income()))
+
+def update_unrest():
+    global unrest, population
+    target = unrest_target()
+    if unrest < target:
+        unrest = min(target, unrest + 2.0)
+    else:
+        unrest = max(target, unrest - 2.5)
+    if unrest > 80 and random.random() < 0.15:
+        loss = int(resources["Gold"] * 0.1)
+        resources["Gold"] -= loss
+        if population > 6:
+            population -= 1
+        cands = [t for row in settlement for t in row if t and t["build_left"] <= 0]
+        if cands:
+            random.choice(cands)["condition"] = max(5, random.choice(cands)["condition"] - 10)
+        recount()
+        log_event(f"Riots! {loss} gold looted and buildings damaged.", True)
+
+# ---- territory rent
+
+def market_bonus():
+    return 1.0 + 0.1 * blevels["Market"] + 0.1 * blevels["Trade Post"]
+
+def realm_tick():
+    # Once per economy turn: unrest and rent stockpiles in every owned territory.
+    update_unrest()
+    heal_roster()
+    mb = market_bonus()
+    for y in range(MAP_H):
+        for x in range(MAP_W):
+            t = territories[y][x]
+            if t["owner"] != 1 or (x, y) == CAPITAL or t["raid"] > 0:
+                continue
+            st = t["stock"]
+            cap = settle_stock_cap(x, y)
+            mb2 = mb * settle_rent_mult(x, y)
+            sd = settle_at(x, y)
+            if sd and sd["type"] == "Supply Depot":
+                mb2 *= 1.0 + 0.15 * sd["level"]
+            st["Gold"] = min(cap, st["Gold"] + t["gold"] * 0.10 * mb2)
+            st["Food"] = min(cap, st["Food"] + t["food"] * 0.08 * mb2)
+            st[t["res"]] = min(cap, st[t["res"]] + 1.3 * mb2)
+
+def rent_per_minute():
+    n, total = 0, 0.0
+    for row in territories:
+        for t in row:
+            if t["owner"] == 1 and t["raid"] <= 0 and t is not territories[CAPITAL[1]][CAPITAL[0]]:
+                n += 1
+                total += t["gold"] * 0.10 * market_bonus() * 12
+    return n, total
+
+# ---- supply routes
+
+STEP_T = 6.0
+GUARD_COST = [0, 8, 20, 40]
+FACTION_RISK = {"Bandits": 0.16, "Tribes": 0.11, "Kingdom": 0.09, "Free Folk": 0.02}
+
+def owned_path(sx, sy):
+    prev = {(sx, sy): None}
+    queue = [(sx, sy)]
+    qi = 0
+    found = False
+    while qi < len(queue):
+        cur = queue[qi]
+        qi += 1
+        if cur == CAPITAL:
+            found = True
+            break
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            nx, ny = cur[0] + dx, cur[1] + dy
+            if 0 <= nx < MAP_W and 0 <= ny < MAP_H and (nx, ny) not in prev:
+                t = territories[ny][nx]
+                if t["owner"] == 1 and t["raid"] <= 0:
+                    prev[(nx, ny)] = cur
+                    queue.append((nx, ny))
+    if not found:
+        return None
+    path, cur = [], CAPITAL
+    while cur is not None:
+        path.append(list(cur))
+        cur = prev[cur]
+    path.reverse()
+    return path
+
+def hostile_neighbours(x, y):
+    out = []
+    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        nx, ny = x + dx, y + dy
+        if 0 <= nx < MAP_W and 0 <= ny < MAP_H and territories[ny][nx]["owner"] != 1:
+            out.append(territories[ny][nx])
+    return out
+
+def defence_mult():
+    return max(0.35, 1.0 - 0.05 * (blevels["Watchtower"] + blevels["Gatehouse"]
+                                    + blevels["Walls"]))
+
+def route_risk(x, y, guard=0):
+    risk = 0.0
+    for n in hostile_neighbours(x, y):
+        risk += FACTION_RISK.get(n["faction"], 0.05) * (0.6 + n["strength"] / 60.0)
+    return min(0.6, risk * (1.0 - 0.22 * guard) * defence_mult() * settle_route_factor(x, y)
+               * legion_cover())
+
+def ambush(cv, x, y):
+    foes = hostile_neighbours(x, y)
+    if not foes:
+        return
+    foe = max(foes, key=lambda n: FACTION_RISK.get(n["faction"], 0) * n["strength"])
+    busy = busy_ids()
+    sec = [i for i in escort_ids(cv) if i not in busy]       # this convoy's own squad
+    count = max(4, int(5 + foe["strength"] * 0.3))
+    estr = int(foe["strength"] * 0.8)
+    helpers = []
+    T = 2
+    # Auto legions answer every ambush, wherever it happens.
+    sec, T, helpers = legion_help(sec, estr, x, y)
+    if len(sec) >= 3:
+        cv["hold"] = True
+        queue_scenario({"kind": "ambush", "ids": sec, "T": T, "cmd_name": "Escort Sergeant",
+                        "tile": [x, y], "cv_id": cv["id"], "name": territories[y][x]["name"],
+                        "count": count,
+                        "enemy": {"strength": estr, "faction": foe["faction"]},
+                        "text": f"{foe['faction']} ambush {cv_label(cv)} at {territories[y][x]['name']}"
+                                + (f" ({helpers[0]['name']} rides to help)" if helpers else "")})
+        return
+    amb = 5 + foe["strength"] * 0.35
+    guard = 3 + cv["guard"] * 9 + 3 * min(3, blevels["Watchtower"]) + 1.5 * len(sec)
+    where = territories[y][x]["name"]
+    if random.random() < guard / (guard + amb):
+        for k in cv["cargo"]:
+            cv["cargo"][k] = int(cv["cargo"][k] * 0.92)
+        log_event(f"Escort beat off {foe['faction']} at {where}.")
+        return
+    for k in cv["cargo"]:
+        cv["cargo"][k] = int(cv["cargo"][k] * 0.45)
+    log_event(f"{foe['faction']} ambushed a convoy at {where}!", True)
+    t = territories[y][x]
+    if (x, y) != CAPITAL and t["raid"] <= 0 and raided_count() < 3 and random.random() < 0.35:
+        try_raid(t, foe["faction"], foe["strength"])
+
+def raided_count():
+    return sum(1 for row in territories for t in row if t["owner"] == 1 and t["raid"] > 0)
+
+def set_raid(t, faction, strength):
+    t["raid"] = 150.0
+    t["raid_faction"] = faction if faction != "Realm" else "Bandits"
+    t["raid_strength"] = int(clamp(strength * 0.8, 8, 40))
+    log_event(f"{t['raid_faction']} raiders blockade {t['name']}!", True)
+
+def dispatch_convoys(dt):
+    global convoys
+    for y in range(MAP_H):
+        for x in range(MAP_W):
+            t = territories[y][x]
+            if t["owner"] != 1 or (x, y) == CAPITAL or t["raid"] > 0:
+                continue
+            t["cv_timer"] += dt
+            if t["cv_timer"] < 40.0:
+                continue
+            t["cv_timer"] = 0.0
+            st = t["stock"]
+            if sum(st.values()) < 8:
+                continue
+            path = owned_path(x, y)
+            if path is None:
+                continue
+            guard = escort_level
+            cost = GUARD_COST[guard]
+            if cost and resources["Gold"] >= cost:
+                resources["Gold"] -= cost
+            else:
+                guard = 0
+            cargo = {k: int(v) for k, v in st.items() if int(v) > 0}
+            for k in cargo:
+                st[k] -= cargo[k]
+            cv = {"path": path, "i": 0, "t": 0.0, "wait": 0.0, "id": new_cv_id(), "hold": False,
+                  "cargo": cargo, "guard": guard, "src": [x, y]}
+            convoys.append(cv)
+            if escort_size:
+                take_escort(cv, escort_size)
+
+def deliver(cv):
+    parts = []
+    for k, v in cv["cargo"].items():
+        if v > 0:
+            resources[k] += v
+            parts.append(f"{v} {k}")
+    sx, sy = cv["src"]
+    log_event(f"Convoy from {territories[sy][sx]['name']}: " + (", ".join(parts) or "empty"))
+
+def update_logistics(dt):
+    global raid_timer
+    dispatch_convoys(dt)
+    for cv in convoys[:]:
+        if cv.get("hold"):
+            continue
+        cv["t"] += dt
+        if cv["t"] < STEP_T:
+            continue
+        nx, ny = cv["path"][cv["i"] + 1]
+        if territories[ny][nx]["raid"] > 0:
+            cv["wait"] += dt
+            if cv["wait"] > 45:
+                sx, sy = cv["src"]
+                for k, v in cv["cargo"].items():
+                    territories[sy][sx]["stock"][k] = territories[sy][sx]["stock"].get(k, 0) + v
+                end_convoy(cv)
+                log_event("A convoy turned back at the blockade.")
+            continue
+        cv["wait"] = 0.0
+        cv["t"] = 0.0
+        cv["i"] += 1
+        if cv["i"] >= len(cv["path"]) - 1:
+            deliver(cv)
+            end_convoy(cv)
+            continue
+        if random.random() < route_risk(nx, ny, cv["guard"]):
+            ambush(cv, nx, ny)
+            if sum(cv["cargo"].values()) <= 0 and not cv.get("hold"):
+                end_convoy(cv)
+    for row in territories:
+        for t in row:
+            if t["raid"] > 0:
+                t["raid"] -= dt
+                if t["raid"] <= 0 and t["owner"] == 1:
+                    if t.get("invade"):
+                        resolve_invasion(t)
+                    else:
+                        log_event(f"The raiders leave {t['name']}.")
+    raid_timer += dt
+    if raid_timer >= 25.0:
+        raid_timer = 0.0
+        for y in range(MAP_H):
+            for x in range(MAP_W):
+                t = territories[y][x]
+                if t["owner"] != 1 or (x, y) == CAPITAL or t["raid"] > 0:
+                    continue
+                if raided_count() >= 3:
+                    return
+                foes = hostile_neighbours(x, y)
+                if foes and random.random() < min(0.25, route_risk(x, y, 0) * 0.5) * patrol_factor(x, y):
+                    foe = max(foes, key=lambda n: FACTION_RISK.get(n["faction"], 0) * n["strength"])
+                    try_raid(t, foe["faction"], foe["strength"])
+
+def bribe_cost(t):
+    return 60 + t["raid_strength"] * 3
+
+def bribe_raiders(x, y):
+    t = territories[y][x]
+    if t["owner"] != 1 or t["raid"] <= 0:
+        notify("Nothing to bribe here.")
+        return
+    if t.get("invade"):
+        notify("A kingdom's army cannot be bribed. Defend the land!")
+        return
+    cost = bribe_cost(t)
+    if resources["Gold"] < cost:
+        notify(f"Bribing the raiders costs {cost} gold.")
+        return
+    resources["Gold"] -= cost
+    t["raid"] = 0.0
+    log_event(f"{t['name']} paid raiders off ({cost} gold).", True)
+
+def start_relief(x, y):
+    t = territories[y][x]
+    if battle is not None and battle["result"] is None:
+        notify("A battle is already underway.")
+        return
+    if t["owner"] != 1 or t["raid"] <= 0:
+        notify("No blockade to break there.")
+        return
+    if reserve_count() < 3 or resources["Food"] < 10:
+        notify("Need at least 3 soldiers and 10 food.")
+        return
+    resources["Food"] -= 10
+    start_battle(x, y, True)
+
+# ---- mercenary and patrol contracts
+
+EMPLOYERS = ["Lord Harwick", "Baron Teleth", "The Merchant Guild", "Count Orvane",
+             "Duke Marrec", "The Salt Company", "Lady Ismera"]
+
+def gen_contract():
+    kind = random.choice(UNIT_ORDER)
+    if random.random() < 0.6:
+        n, rk = random.randint(4, 12), random.randint(2, 5)
+        return {"type": "War lease", "employer": random.choice(EMPLOYERS), "kind": kind,
+                "n": n, "rk": rk, "secs": random.randint(90, 180),
+                "risk": round(random.uniform(0.15, 0.35), 2),
+                "pay": int(n * (14 + rk * 10) * random.uniform(0.8, 1.2)), "ttl": 220.0}
+    n, rk = random.randint(3, 8), random.randint(1, 3)
+    return {"type": "Escort patrol", "employer": random.choice(EMPLOYERS), "kind": kind,
+            "n": n, "rk": rk, "secs": random.randint(60, 120),
+            "risk": round(random.uniform(0.05, 0.15), 2),
+            "pay": int(n * (10 + rk * 6) * random.uniform(0.8, 1.2)), "ttl": 220.0}
+
+def qualified(kind, rk):
+    return sum(ranks[kind][r] for r in range(rk, 9))
+
+def accept_contract(i):
+    if i >= len(contracts):
+        return
+    c = contracts[i]
+    if qualified(c["kind"], c["rk"]) < c["n"]:
+        notify(f"Need {c['n']} {c['kind']} of Rank {c['rk']}+.")
+        return
+    if army_total() - c["n"] < 3:
+        notify("That would leave the kingdom undefended.")
+        return
+    need, taken = c["n"], []
+    for r in range(c["rk"], 9):
+        k = min(need, ranks[c["kind"]][r])
+        if k > 0:
+            ranks[c["kind"]][r] -= k
+            taken.append([r, k])
+            need -= k
+        if need <= 0:
+            break
+    sync_army()
+    away.append({"type": c["type"], "employer": c["employer"], "kind": c["kind"],
+                 "taken": taken, "left": float(c["secs"]), "total": float(c["secs"]),
+                 "risk": c["risk"], "pay": c["pay"]})
+    contracts.pop(i)
+    notify(f"{c['n']} {c['kind']} leave for {c['employer']}.")
+
+def resolve_contract(a):
+    lost = back = promoted = 0
+    for r, cnt in a["taken"]:
+        for _ in range(cnt):
+            p = a["risk"] * (0.65 if r >= 5 else 1.0)
+            if random.random() < p:
+                lost += 1
+                continue
+            nr = r
+            if a["type"] == "War lease" and r < 6 and random.random() < 0.10:
+                nr = r + 1
+                promoted += 1
+            ranks[a["kind"]][nr] += 1
+            back += 1
+    sync_army()
+    resources["Gold"] += a["pay"]
+    text = f"{a['employer']} paid {a['pay']} gold. {back} {a['kind']} returned"
+    if lost:
+        text += f", {lost} fell"
+    if promoted:
+        text += f", {promoted} promoted"
+    if a["type"] == "War lease" and random.random() < 0.35 and used_capacity() < rack_capacity:
+        loot = [n for n in ITEMS if ITEMS[n][1] <= tech_tier + 1]
+        if loot:
+            name = random.choice(loot)
+            add_item(name, 1, random.randint(40, 80), "Captured")
+            text += f"; loot: {name}"
+    log_event(text + ".", True)
+
+def update_contracts(dt):
+    global contract_timer
+    contract_timer += dt
+    if contract_timer >= 25.0:
+        contract_timer = 0.0
+        if len(contracts) < 3:
+            contracts.append(gen_contract())
+    for c in contracts[:]:
+        c["ttl"] -= dt
+        if c["ttl"] <= 0:
+            contracts.remove(c)
+    for a in away[:]:
+        a["left"] -= dt
+        if a["left"] <= 0:
+            away.remove(a)
+            resolve_contract(a)
+
+# ---- exports and wartime prices
+
+PRICE_EVENTS = [("Weapons", 1.7, "War in the east: weapon prices soar!"),
+                ("Armor", 1.7, "Border war: armor is in demand!"),
+                ("Grain", 1.9, "Famine abroad: grain prices spike!"),
+                ("Weapons", 0.7, "Peace treaty: weapon prices fall."),
+                ("Armor", 0.75, "Glut of armor on the market.")]
+
+def price_mult(cat):
+    if price_event and price_event["kind"] == cat:
+        return price_event["mult"]
+    return 1.0
+
+def item_category(name):
+    slot = ITEMS.get(name, ("Primary Weapon",))[0]
+    return "Armor" if slot in ("Body Armor", "Helmet", "Shield") else "Weapons"
+
+def export_price(name):
+    e = inventory.get(name)
+    if not e or name not in ITEMS:
+        return 0
+    slot, tier, workshop, cost, secs, metal = ITEMS[name]
+    base = sum(cost.values()) * 1.25 + 6 * tier
+    q = {"Munition": 0.7, "Standard": 1.0, "Masterwork": 2.4}.get(e["quality"], 0.9)
+    return max(1, int(base * q * (average_condition(name) / 100.0)
+                      * price_mult(item_category(name))))
+
+def sell_item(name, n=1):
+    e = inventory.get(name)
+    if not e:
+        return 0
+    n = min(n, e["count"])
+    total = 0
+    for _ in range(n):
+        total += export_price(name)
+        remove_item(name, 1)
+    resources["Gold"] += total
+    return total
+
+def sell_food(n=20):
+    n = min(n, max(0, resources["Food"] - 30))
+    if n <= 0:
+        notify("Keep at least 30 food in the stores.")
+        return
+    gold = int(n * 0.8 * price_mult("Grain"))
+    resources["Food"] -= n
+    resources["Gold"] += gold
+    notify(f"Sold {n} food for {gold} gold.")
+
+def update_prices(dt):
+    global price_event, price_timer
+    price_timer -= dt
+    if price_event:
+        price_event["left"] -= dt
+        if price_event["left"] <= 0:
+            price_event = None
+            price_timer = random.uniform(80, 150)
+            log_event("Market prices return to normal.")
+    elif price_timer <= 0:
+        kind, mult, text = random.choice(PRICE_EVENTS)
+        price_event = {"kind": kind, "mult": mult, "left": random.uniform(80, 140),
+                       "text": text}
+        log_event(text, True)
+
+def auto_export():
+    for name in list(export_flags):
+        e = inventory.get(name)
+        if not e:
+            continue
+        surplus = e["count"] - quota_targets.get(name, 0)
+        if surplus > 0:
+            gold = sell_item(name, surplus)
+            log_event(f"Exported {surplus} {name} for {gold} gold.")
+
+_audit_t = [0.0]
+
+def update_realm(dt):
+    _audit_t[0] += dt
+    if _audit_t[0] >= 5.0:
+        _audit_t[0] = 0.0
+        audit_duties()
+    update_logistics(dt)
+    update_contracts(dt)
+    update_prices(dt)
+    update_world(dt)
+    duty_xp_tick(dt)
+    training_ground_tick(dt)
+    recruit_office_tick(dt)
+    command_post_tick(dt)
+    legion_tick(dt)
+    update_pings(dt)
+
+# -------------------- UPDATE 5.1: NAMED SOLDIERS, INJURY, WORLD WAR ----
+
+SKIN_TONES = [(238, 205, 170), (222, 180, 140), (190, 140, 100), (150, 105, 75), (105, 70, 50)]
+HAIR_TONES = [(30, 25, 20), (80, 55, 35), (140, 100, 55), (190, 160, 90), (125, 125, 125),
+              (160, 60, 40)]
+MALE_FIRST = ["Aldous", "Bram", "Cedric", "Dunstan", "Edric", "Fenn", "Garrick", "Hale",
+              "Ivor", "Jory", "Kasimir", "Leofric", "Merrick", "Niall", "Osric", "Perrin",
+              "Quill", "Roderic", "Soren", "Tobin", "Ulric", "Vance", "Wystan", "Yorick",
+              "Anselm", "Bertram", "Corwin", "Doran", "Emmet", "Fergus", "Godric", "Hugh",
+              "Ingram", "Jasper"]
+FEMALE_FIRST = ["Alys", "Brenna", "Cora", "Dara", "Elspeth", "Freya", "Gwen", "Hilda",
+                "Isolde", "Jessa", "Kara", "Liese", "Maren", "Nessa", "Orla", "Petra",
+                "Rowan", "Sigrid", "Tilda", "Una", "Wren", "Ysolde", "Maeve", "Edda",
+                "Thea", "Ingrid", "Aelfwyn", "Bryony", "Marian", "Lenna"]
+FIRST_NAMES = MALE_FIRST + FEMALE_FIRST
+LAST_NAMES = ["Ashdown", "Barrow", "Coldwater", "Dunmere", "Eastfold", "Fairweather",
+              "Greywood", "Hartley", "Ironside", "Kettleby", "Longstride", "Marsh",
+              "Northcott", "Oakheart", "Pike", "Ravenscar", "Stonebridge", "Thorne",
+              "Underhill", "Vale", "Whitlock", "Yarrow", "Brightwater", "Crowe",
+              "Danvers", "Elmsworth", "Foxley", "Gallow", "Holloway", "Redfern"]
+roster = []
+next_sid = 1
+ROSTER_READY = False
+
+def gen_name(sex=None):
+    if sex is None:
+        sex = "F" if random.random() < 0.4 else "M"
+    return random.choice(FEMALE_FIRST if sex == "F" else MALE_FIRST) + " " + random.choice(LAST_NAMES)
+
+# Bodies: sex and build change how a soldier is drawn (slimmer or broader, hair styles).
+# 0.5.4: looks carry "sex" (M/F) and "build" (lean / average / broad). Styles 0-2 are the
+# old ones; 3 = ponytail and 4 = braid are worn by women (2 is long loose hair).
+BUILDS = ["lean", "average", "average", "broad"]
+BUILD_SCALE = {"lean": 0.94, "average": 1.0, "broad": 1.1}
+
+def make_look(sex=None):
+    if sex is None:
+        sex = "F" if random.random() < 0.4 else "M"
+    if sex == "F":
+        style = random.choice([1, 2, 3, 3, 4, 4])
+        build = random.choice(["lean", "average", "average", "broad"])
+    else:
+        style = random.randrange(3)
+        build = random.choice(BUILDS)
+    return {"skin": random.randrange(len(SKIN_TONES)), "hair": random.randrange(len(HAIR_TONES)),
+            "style": style, "beard": sex == "M" and random.random() < 0.35,
+            "sex": sex, "build": build}
+
+def look_sex(lk):
+    return (lk or {}).get("sex", "M")
+
+def fix_look(lk, name=""):
+    # Upgrades a look saved by an older version: women are recognised by their first name.
+    if lk is None:
+        return lk
+    if "sex" not in lk:
+        words = name.replace("Lady", "Dame").split()
+        fem = "Dame" in words or any(w in FEMALE_FIRST for w in words)
+        lk["sex"] = "F" if fem else "M"
+        if fem:
+            lk["beard"] = False
+    lk.setdefault("build", "average")
+    return lk
+
+def body_scale(lk):
+    if not lk:
+        return 1.0
+    sc = BUILD_SCALE.get(lk.get("build", "average"), 1.0)
+    return sc * (0.95 if lk.get("sex") == "F" else 1.0)
+
+def new_soldier(kind, rank=0):
+    global next_sid
+    lk = make_look()
+    s = {"id": next_sid, "name": gen_name(lk["sex"]), "look": lk, "kind": kind,
+         "rank": rank, "kills": 0, "battles": 0, "inj": 0.0, "duty": "reserve",
+         "sk": RANKS[rank][1], "di": RANKS[rank][2], "skxp": 0.0, "dixp": 0.0}
+    next_sid += 1
+    return s
+
+def soldier_exp(s):
+    return (s["rank"] * 1000 + s["kills"] * 10 + s["battles"], s["id"])
+
+def sync_roster(dead_ids=()):
+    # Keeps one named record per soldier. ranks[][] stays the source of counts.
+    if dead_ids:
+        gone = set(dead_ids)
+        roster[:] = [s for s in roster if s["id"] not in gone]
+    for kind in army:
+        recs = [s for s in roster if s["kind"] == kind]
+        total = sum(ranks[kind])
+        if len(recs) > total:
+            recs.sort(key=lambda s: (s["duty"] != "reserve", soldier_exp(s)))
+            drop = set(id(s) for s in recs[:len(recs) - total])
+            roster[:] = [s for s in roster if id(s) not in drop]
+            recs = [s for s in roster if s["kind"] == kind]
+        while len(recs) < total:
+            s = new_soldier(kind, 0)
+            roster.append(s)
+            recs.append(s)
+        recs.sort(key=soldier_exp)
+        i = 0
+        for r in range(9):
+            for _ in range(ranks[kind][r]):
+                recs[i]["rank"] = r
+                i += 1
+
+def soldier_title(s):
+    t = RANK_SHORT[s["rank"]]
+    return t
+
+def soldier_label(s):
+    return f"{s['name']}"
+
+def heal_roster():
+    rate = 1.5 + 0.7 * (blevels["Barracks"] + blevels["Town Hall"] + blevels["Town Garrison"]) \
+        + 2.0 * blevels["Hospital"]
+    rate *= 0.6 + 0.4 * support_level()
+    for s in roster:
+        if s["inj"] > 0:
+            s["inj"] = max(0.0, s["inj"] - rate * depot_heal_bonus(s))
+
+def injured_count(min_inj=1.0):
+    return sum(1 for s in roster if s["inj"] >= min_inj)
+
+def inj_status(inj):
+    if inj < 1:
+        return "Fit"
+    if inj < 30:
+        return "Bruised"
+    if inj < 70:
+        return "Wounded"
+    return "Bedridden"
+
+def civilians():
+    return available_population()
+
+def support_level():
+    # How well civilians support the army: carriers, stretcher bearers, water.
+    return clamp(civilians() / max(10.0, army_total() * 1.2), 0.0, 1.0)
+
+def labor_mult():
+    return clamp(civilians() / max(6.0, 0.25 * population_cap), 0.4, 1.0)
+
+def player_roster_entries(weight_hint=60):
+    return entries_from([s for s in roster if s["duty"] == "reserve" and s["inj"] < 70], weight_hint)
+
+def entries_from(recs, weight_hint=60):
+    weight = max(1, int(math.ceil(len(recs) / float(weight_hint))))
+    entries = []
+    for kind in UNIT_ORDER:
+        for rank in range(8, -1, -1):
+            avail = [s for s in recs if s["kind"] == kind and s["rank"] == rank]
+            avail.sort(key=lambda s: s["inj"])
+            for i in range(0, len(avail), weight):
+                grp = avail[i:i + weight]
+                entries.append({"kind": kind, "rank": rank, "weight": len(grp), "kit": None,
+                                "sids": [s["id"] for s in grp],
+                                "name": grp[0]["name"] + (f" +{len(grp) - 1}" if len(grp) > 1 else ""),
+                                "look": grp[0]["look"], "tint": duty_tint(grp[0].get("duty", "reserve")),
+                                "inj": sum(s["inj"] for s in grp) / float(len(grp)),
+                                "skill": int(round(sum(eff_skill(s) for s in grp) / float(len(grp)))),
+                                "disc": int(round(sum(eff_disc(s) for s in grp) / float(len(grp))))})
+    return entries
+
+def by_id(sid):
+    for s in roster:
+        if s["id"] == sid:
+            return s
+    return None
+
+# ---- the war between kingdoms
+
+HOUSES = {"Red March": (166, 62, 49), "Black Reach": (122, 48, 112)}
+world_timer = 30.0
+
+def kingdom_tiles():
+    return [(x, y) for y in range(MAP_H) for x in range(MAP_W) if territories[y][x]["owner"] == 2]
+
+def neighbours4(x, y):
+    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        nx, ny = x + dx, y + dy
+        if 0 <= nx < MAP_W and 0 <= ny < MAP_H:
+            yield nx, ny
+
+def defence_strength():
+    return (10 + 6 * blevels["Walls"] + 4 * blevels["Watchtower"] + 3 * blevels["Gatehouse"]
+            + army_total() * 0.3)
+
+def world_tick():
+    elapsed = (year - 1) * 60 + year_timer
+    if random.random() > 0.5:
+        return
+    tiles = kingdom_tiles()
+    random.shuffle(tiles)
+    acted = 0
+    for (x, y) in tiles:
+        if acted >= 1:
+            break
+        e = territories[y][x]
+        if random.random() > 0.4:
+            continue
+        options = []
+        for nx, ny in neighbours4(x, y):
+            t = territories[ny][nx]
+            if t["owner"] == 1 and (nx, ny) != CAPITAL and elapsed > 150 and t["raid"] <= 0 \
+                    and not t.get("defending"):
+                options.append((1.4, nx, ny))
+            elif t["owner"] == 0:
+                options.append((1.0, nx, ny))
+            elif t["owner"] == 2 and t.get("house") != e.get("house"):
+                options.append((0.8, nx, ny))
+        if not options:
+            continue
+        pick = random.random() * sum(o[0] for o in options)
+        for w, nx, ny in options:
+            pick -= w
+            if pick <= 0:
+                break
+        t = territories[ny][nx]
+        acted += 1
+        if t["owner"] == 1:
+            t["raid"] = 45.0
+            t["invade"] = True
+            t["raid_faction"] = "Kingdom"
+            t["raid_strength"] = int(clamp(e["strength"] * 0.9, 10, 48))
+            t["raid_house"] = e.get("house", "Red March")
+            log_event(f"{e['name']} marches on {t['name']}! Defend it within 45s.", True)
+            guards_react_invasion(t, nx, ny)
+            continue
+        p = e["strength"] / (e["strength"] + t["strength"] * 1.15)
+        was = t["faction"] if t["owner"] == 0 else t.get("house", "a rival house")
+        if random.random() < p:
+            t["owner"] = 2
+            t["faction"] = "Kingdom"
+            t["house"] = e.get("house", "Red March")
+            t["strength"] = int(clamp((e["strength"] + t["strength"]) / 2 + 2, 10, 48))
+            e["strength"] = max(8, e["strength"] - 3)
+            t["stock"] = {k: 0.0 for k in RES_KEYS}
+            log_event(f"{e['name']} seized {t['name']} from {was}.")
+        else:
+            e["strength"] = max(8, e["strength"] - 2)
+            t["strength"] = max(8, t["strength"] - 1)
+            log_event(f"{e['name']} was thrown back at {t['name']}.")
+    # The kingdoms slowly grow stronger.
+    for (x, y) in tiles:
+        e = territories[y][x]
+        if random.random() < 0.25 and e["strength"] < 48:
+            e["strength"] += 1
+
+def resolve_invasion(t):
+    t["invade"] = False
+    hold = defence_strength() / (defence_strength() + t["raid_strength"])
+    if random.random() < hold:
+        log_event(f"The garrison of {t['name']} held against the {t['raid_house']} army.", True)
+    else:
+        t["owner"] = 2
+        t["faction"] = "Kingdom"
+        t["house"] = t["raid_house"]
+        t["strength"] = t["raid_strength"]
+        t["stock"] = {k: 0.0 for k in RES_KEYS}
+        clear_tile_ownership(t)
+        for cv in convoys[:]:
+            if [x for x in cv["path"] if territories[x[1]][x[0]] is t]:
+                end_convoy(cv)
+        log_event(f"{t['name']} has fallen to {t['raid_house']}!", True)
+
+def update_world(dt):
+    global world_timer
+    world_timer -= dt
+    if world_timer <= 0:
+        world_timer = max(40.0, 75.0 - 3.0 * year)
+        world_tick()
+
+ROSTER_READY = True
+sync_roster()
+
+# -------------------- UPDATE 5.2: DUTIES, COMMANDERS, LEGIONS, PINGS ----
+
+MISSIONS = ["Auto (all duties)", "Defend Territory", "Clear Factions", "Siege / Capture",
+            "Raid / Blockade", "Escort / Reinforce"]
+MISSION_NEEDS_TARGET = {"Defend Territory": "own", "Siege / Capture": "hostile",
+                        "Raid / Blockade": "kingdom", "Escort / Reinforce": "own"}
+CMD_FIRST = ["Aldwin", "Beric", "Corin", "Darius", "Edmund", "Fulk", "Gareth", "Hadrian",
+             "Isembard", "Jorund", "Kenric", "Lothar", "Maelis", "Norbert", "Orwen", "Piers"]
+CMD_TITLE = ["Sir", "Lord", "Captain", "Baron"]
+CMD_TITLE_F = ["Lady", "Dame", "Captain"]
+CMD_FIRST_F = ["Aelith", "Brienne", "Cassia", "Dorothea", "Eleanor", "Fiora", "Giselle", "Helene",
+               "Isadora", "Juliane", "Katrin", "Lyra", "Matilda", "Nerys", "Odalys", "Philippa"]
+CMD_TRAITS = ["Steady", "Ambitious", "Cautious", "Bold"]
+
+hired = []          # hired commanders (the main commander is the `commander` dict)
+candidates = []
+next_cmd = 1
+legions = []
+next_legion = 1
+pings = []
+next_ping = 1
+next_cv = 1
+playtime = 0.0
+sel_legion = None
+
+# ---- duties
+
+def reserve_list(min_health=0.0):
+    return [s for s in roster if s["duty"] == "reserve" and s["inj"] < 70]
+
+def reserve_count():
+    return sum(1 for s in roster if s["duty"] == "reserve")
+
+def duty_ids(duty):
+    return [s["id"] for s in roster if s["duty"] == duty]
+
+def duty_count(duty):
+    return sum(1 for s in roster if s["duty"] == duty)
+
+def assign_duty(duty, n, mode, kind=None):
+    # Moves n healthy reserve soldiers onto a duty. Keeps 3 in reserve.
+    n = min(n, reserve_count() - 3)
+    if n <= 0:
+        notify("Keep at least 3 soldiers in reserve.")
+        return 0
+    pool = [s for s in roster if s["duty"] == "reserve" and s["inj"] < 50
+            and (kind is None or s["kind"] == kind)]
+    if mode == "security":
+        pool.sort(key=lambda s: (s["kind"] != "Cavalry", abs(s["rank"] - 2.5)))
+    elif mode == "guard":
+        pool.sort(key=lambda s: (s["kind"] not in ("Spearmen", "Archers"), s["rank"]))
+    else:
+        pool.sort(key=lambda s: -s["rank"])
+    take = pool[:n]
+    for s in take:
+        s["duty"] = duty
+    if not take:
+        notify("No fit soldiers of that kind are in reserve.")
+    return len(take)
+
+def release_duty(duty, n=None):
+    ids = [s for s in roster if s["duty"] == duty]
+    ids.sort(key=lambda s: s["rank"])
+    if n is not None:
+        ids = ids[:n]
+    for s in ids:
+        s["duty"] = "reserve"
+    return len(ids)
+
+def tile_key(prefix, x, y):
+    return f"{prefix}:{x},{y}"
+
+def guard_ids(x, y):
+    ids = duty_ids(tile_key("grd", x, y))
+    for L in legions:
+        if L["mission"] in ("Escort / Reinforce", "Defend Territory") and L["pos"] == [x, y]:
+            ids += duty_ids("leg:%d" % L["id"])
+    return ids
+
+def force_value(ids):
+    v = 0.0
+    for sid in ids:
+        s = by_id(sid)
+        if s and s["inj"] < 70:
+            v += (1.0 + 0.45 * RANKS[s["rank"]][1]) * (1.0 - 0.4 * s["inj"] / 100.0)
+    return v
+
+def enemy_value(strength, count=None):
+    n = count if count else enemy_force_size({"strength": strength})
+    return n * (1.0 + 0.45 * clamp(strength / 9.0, 1, 8))
+
+def progress_mult():
+    owned = sum(1 for row in territories for t in row if t["owner"] == 1)
+    return min(2.0, 1.0 + 0.06 * max(0, owned - 1) + 0.03 * max(0, year - 1))
+
+# ---- commanders
+
+def gen_candidate():
+    global next_cmd
+    lvl = int(clamp(random.choice([1, 1, 2, 2, 3, 4, 5, 6]) + (year - 1) // 4, 1, 8))
+    fem = random.random() < 0.4
+    c = {"id": next_cmd, "name": random.choice(CMD_TITLE_F if fem else CMD_TITLE) + " "
+         + random.choice(CMD_FIRST_F if fem else CMD_FIRST)
+         + " " + random.choice(LAST_NAMES), "level": lvl, "xp": 0,
+         "loyalty": random.randint(35, 95), "trait": random.choice(CMD_TRAITS),
+         "style": random.choice(STYLE_LIST),
+         "look": make_look("F" if fem else "M")}
+    next_cmd += 1
+    c["cost"] = 120 + 110 * lvl + (c["loyalty"] - 50)
+    return c
+
+def refresh_candidates():
+    candidates[:] = [gen_candidate() for _ in range(3)]
+
+def cmd_by_id(cid):
+    for c in hired:
+        if c["id"] == cid:
+            return c
+    return None
+
+def hire_commander(i):
+    if i >= len(candidates):
+        return
+    c = candidates[i]
+    if resources["Gold"] < c["cost"]:
+        notify(f"Hiring {c['name']} costs {c['cost']} gold.")
+        return
+    if len(hired) >= 4:
+        notify("You can retain at most 4 hired commanders.")
+        return
+    resources["Gold"] -= c["cost"]
+    hired.append(c)
+    candidates.pop(i)
+    notify(f"{c['name']} joins your service.")
+
+def dismiss_commander(cid):
+    for L in legions:
+        if L["cmd"] == cid:
+            L["cmd"] = None
+    hired[:] = [c for c in hired if c["id"] != cid]
+
+def free_commanders():
+    used = set(L["cmd"] for L in legions)
+    return [c for c in hired if c["id"] not in used]
+
+def legion_T(L):
+    c = cmd_by_id(L["cmd"]) if L["cmd"] else None
+    return c["level"] if c else 1
+
+def commander_xp(c, gain):
+    c["xp"] += gain
+    while c["level"] < 10 and c["xp"] >= 3 * c["level"]:
+        c["xp"] -= 3 * c["level"]
+        c["level"] += 1
+        log_event(f"{c['name']} reaches level {c['level']}.")
+
+# ---- legions
+
+def new_legion():
+    global next_legion, sel_legion
+    if len(legions) >= 4:
+        notify("You can field at most 4 legions.")
+        return
+    L = {"id": next_legion, "name": ["Northern Vanguard", "Iron Legion", "Ember Guard",
+                                      "Silver Spears"][(next_legion - 1) % 4],
+         "cmd": None, "mission": "Auto (all duties)", "target": list(CAPITAL),
+         "pos": list(CAPITAL), "timer": 20.0, "status": "Idle", "stance": "BALANCED",
+         "ready": False, "done": 0}
+    next_legion += 1
+    legions.append(L)
+    sel_legion = L["id"]
+
+def legion_by_id(i):
+    for L in legions:
+        if L["id"] == i:
+            return L
+    return None
+
+def disband_legion(L):
+    release_duty("leg:%d" % L["id"])
+    legions.remove(L)
+
+def mission_targets(mission):
+    kind = MISSION_NEEDS_TARGET.get(mission)
+    out = []
+    for y in range(MAP_H):
+        for x in range(MAP_W):
+            t = territories[y][x]
+            if kind == "own" and t["owner"] == 1:
+                out.append([x, y])
+            elif kind == "hostile" and t["owner"] != 1 and adjacent_to_kingdom(x, y):
+                out.append([x, y])
+            elif kind == "kingdom" and t["owner"] == 2 and adjacent_to_kingdom(x, y):
+                out.append([x, y])
+    return out
+
+def cycle_target(L):
+    opts = mission_targets(L["mission"])
+    if not opts:
+        L["status"] = "No valid target"
+        return
+    cur = L["target"]
+    i = opts.index(cur) if cur in opts else -1
+    L["target"] = opts[(i + 1) % len(opts)]
+
+def cycle_mission(L):
+    L["mission"] = MISSIONS[(MISSIONS.index(L["mission"]) + 1) % len(MISSIONS)]
+    opts = mission_targets(L["mission"])
+    if opts and L["target"] not in opts:
+        L["target"] = opts[0]
+    if L["mission"] in ("Defend Territory", "Escort / Reinforce") and L["target"] not in opts and opts:
+        L["target"] = opts[0]
+
+def cycle_legion_commander(L):
+    opts = [None] + [c["id"] for c in hired if c["id"] not in set(
+        o["cmd"] for o in legions if o is not L)]
+    cur = L["cmd"] if L["cmd"] in opts else None
+    L["cmd"] = opts[(opts.index(cur) + 1) % len(opts)]
+
+def legion_tick(dt):
+    for L in legions:
+        L["timer"] -= dt
+        if L["timer"] > 0:
+            continue
+        auto = L["mission"] == "Auto (all duties)"
+        L["timer"] = 20.0 if auto else 40.0
+        L["ready"] = False
+        ids = [i for i in duty_ids("leg:%d" % L["id"]) if by_id(i)["inj"] < 70]
+        if len(ids) < 5:
+            L["status"] = "Too few fit soldiers"
+            continue
+        upkeep = int(len(ids) * 0.8 * (1.0 - depot_discount(L)) * (0.5 if auto else 1.0))
+        if resources["Gold"] < upkeep:
+            L["status"] = "Unpaid, waiting for gold"
+            continue
+        resources["Gold"] -= upkeep
+        mission = L["mission"]
+        c = cmd_by_id(L["cmd"]) if L["cmd"] else None
+        if c and c["loyalty"] < 60 and random.random() < (60 - c["loyalty"]) / 100.0 + 0.1:
+            mission = "Clear Factions"
+            log_event(f"{c['name']} ignores orders and chases glory!")
+        if mission == "Auto (all duties)":
+            auto_legion_tick(L, ids)
+            continue
+        if mission in ("Defend Territory", "Escort / Reinforce"):
+            L["pos"] = list(L["target"])
+            L["status"] = "On station at " + territories[L["target"][1]][L["target"][0]]["name"]
+            continue
+        target = None
+        if mission == "Clear Factions":
+            cands = [(territories[y][x]["strength"], x, y) for y in range(MAP_H) for x in range(MAP_W)
+                     if territories[y][x]["owner"] == 0 and adjacent_to_kingdom(x, y)]
+            cands.sort()
+            if cands:
+                target = cands[0][1:]
+        elif mission in ("Siege / Capture", "Raid / Blockade"):
+            t = territories[L["target"][1]][L["target"][0]]
+            ok = t["owner"] == 2 if mission == "Raid / Blockade" else t["owner"] != 1
+            if ok and adjacent_to_kingdom(*L["target"]):
+                target = list(L["target"])
+        if not target:
+            L["status"] = "No target in reach"
+            continue
+        t = territories[target[1]][target[0]]
+        if force_value(ids) < 0.75 * enemy_value(t["strength"]):
+            L["status"] = f"Too weak to attack {t['name']}"
+            continue
+        if any(p["scn"].get("legion") == L["id"] for p in pings):
+            continue
+        L["status"] = f"Marching on {t['name']}"
+        queue_scenario({"kind": "legion", "legion": L["id"], "mission": mission,
+                        "ids": ids, "T": legion_T(L), "cmd_name": c["name"] if c else "Sergeant",
+                        "tile": target, "enemy": {"strength": t["strength"], "faction": t["faction"]},
+                        "style": c.get("style") if c else None,
+                        "name": t["name"], "text": f"{L['name']} attacks {t['name']}"})
+
+# ---- scenario battles and pings
+
+def queue_scenario(scn):
+    global next_ping
+    if len(pings) >= 6:
+        resolve_ping(pings[0])
+    p = {"id": next_ping, "kind": scn["kind"], "text": scn["text"], "tile": scn["tile"],
+         "left": 45.0 + settle_warning(scn["tile"][0], scn["tile"][1]), "scn": scn}
+    next_ping += 1
+    pings.append(p)
+    notify("PING: " + scn["text"], 4.0)
+
+def ping_by_id(i):
+    for p in pings:
+        if p["id"] == i:
+            return p
+    return None
+
+def resolve_ping(p):
+    if p in pings:
+        pings.remove(p)
+    b = start_battle(p["tile"][0], p["tile"][1], False, p["scn"], True)
+    if b is None:
+        return
+    run_battle_fast(b)
+    finalize_scenario(b)
+
+def view_ping(i):
+    global state, battle
+    p = ping_by_id(i)
+    if p is None:
+        return
+    if battle is not None:
+        if battle["result"] is None:
+            state = "BATTLE"                      # take the player to the fight still running
+            notify("Finish or SKIP this battle first, then watch the new one.", 4.0)
+            return
+        battle = None                              # an old result nobody dismissed
+    pings.remove(p)
+    start_battle(p["tile"][0], p["tile"][1], False, p["scn"], False)
+    if battle is None:                             # nobody fit to fight: settle it quietly
+        hb = start_battle(p["tile"][0], p["tile"][1], False, p["scn"], True)
+        if hb is not None:
+            run_battle_fast(hb)
+            finalize_scenario(hb)
+        else:
+            resolve_scenario(p["scn"], False, {"headless": True, "outcome": "DEFEAT"}, [])
+        notify("Your guards were too wounded to take the field.", 4.0)
+
+def update_pings(dt):
+    if state in ("BATTLE", "HELP", "MENU", "SETTINGS", "MODS", "BSET"):
+        return                                     # never let a ping expire while the player can't tap it
+    for p in pings[:]:
+        p["left"] -= dt
+        if p["left"] <= 0:
+            resolve_ping(p)
+
+def scenario_for_tile(kind, x, y, strength, faction, text, extra=None, T=2):
+    busy = busy_ids()
+    healthy = [i for i in guard_ids(x, y) if i not in busy and by_id(i) and by_id(i)["inj"] < 70]
+    healthy, T2, helpers = legion_help(healthy, strength, x, y)
+    T = max(T, T2)
+    if len(healthy) < 3:
+        return None
+    if helpers:
+        text += f" ({helpers[0]['name']} rides to help)"
+    scn = {"kind": kind, "ids": healthy, "T": T, "cmd_name": "Guard Captain", "tile": [x, y],
+           "enemy": {"strength": strength, "faction": faction}, "name": territories[y][x]["name"],
+           "text": text}
+    if extra:
+        scn.update(extra)
+    return scn
+
+def patrol_factor(x, y):
+    n = duty_count(tile_key("grd", x, y)) if territories[y][x].get("guard_mode") == "PATROL" else 0
+    return max(0.2, 1.0 - 0.02 * n)
+
+def try_raid(t, faction, strength):
+    # Guards fight the raiders first; only a lost fight lets the blockade stand.
+    x, y = next((x, y) for y in range(MAP_H) for x in range(MAP_W) if territories[y][x] is t)
+    if not t.get("defending"):
+        scn = scenario_for_tile("blockade", x, y, strength, faction,
+                                f"{faction} raiders attack {t['name']}",
+                                {"raid_strength": strength})
+        if scn:
+            t["defending"] = True
+            queue_scenario(scn)
+            return
+    elif t.get("defending"):
+        return
+    set_raid(t, faction, strength)
+
+def guards_react_invasion(t, x, y):
+    if t.get("defending"):
+        return
+    busy = busy_ids()
+    ids = [i for i in guard_ids(x, y) if i not in busy]
+    # Legions on a Defend mission within three tiles ride to the rescue.
+    for L in legions:
+        if L["mission"] == "Defend Territory" and abs(L["target"][0] - x) + abs(L["target"][1] - y) <= 3:
+            ids += [i for i in duty_ids("leg:%d" % L["id"]) if i not in ids and i not in busy]
+    healthy = [i for i in ids if by_id(i) and by_id(i)["inj"] < 70]
+    # Auto legions defend every territory.
+    healthy, T2, helpers = legion_help(healthy, t["raid_strength"], x, y)
+    if len(healthy) < 3:
+        return
+    T = max([legion_T(L) for L in legions if L["mission"] == "Defend Territory"] + [T2, 2])
+    scn = {"kind": "invasion", "ids": healthy, "T": T, "cmd_name": "Defence Captain",
+           "tile": [x, y], "enemy": {"strength": t["raid_strength"], "faction": "Kingdom"},
+           "name": t["name"], "text": f"{t['raid_house']} army attacks {t['name']}"
+           + (f" ({helpers[0]['name']} rides to help)" if helpers else "")}
+    t["defending"] = True
+    queue_scenario(scn)
+
+def resolve_scenario(scn, victory, b, rewards):
+    kind = scn["kind"]
+    x, y = scn["tile"]
+    t = territories[y][x]
+    if kind == "ambush":
+        cv = next((c for c in convoys if c.get("id") == scn["cv_id"]), None)
+        if cv is not None:
+            cv["hold"] = False
+            f = 0.92 if victory else 0.45
+            for k in cv["cargo"]:
+                cv["cargo"][k] = int(cv["cargo"][k] * f)
+            rewards.append("The convoy rolls on." if victory else "The convoy was plundered.")
+            if not victory and t["owner"] == 1 and (x, y) != CAPITAL and t["raid"] <= 0 \
+                    and raided_count() < 3 and random.random() < 0.35:
+                set_raid(t, scn["enemy"]["faction"], scn["enemy"]["strength"])
+    elif kind == "blockade":
+        t["defending"] = False
+        if victory:
+            rewards.append(f"The guards of {t['name']} drove the raiders off.")
+            log_event(f"Guards at {t['name']} repelled raiders.", True)
+        else:
+            set_raid(t, scn["enemy"]["faction"], scn["enemy"]["strength"])
+    elif kind == "invasion":
+        t["defending"] = False
+        if victory and t["owner"] == 1 and t.get("invade"):
+            t["raid"] = 0.0
+            t["invade"] = False
+            rewards.append(f"The invasion of {t['name']} was crushed.")
+            log_event(f"{t['name']} held against {t['raid_house']}!", True)
+    elif kind == "legion":
+        L = legion_by_id(scn["legion"])
+        mission = scn["mission"]
+        c = cmd_by_id(L["cmd"]) if L and L["cmd"] else None
+        if mission == "Relieve":
+            t["defending"] = False
+            if victory:
+                t["raid"] = 0.0
+                t["invade"] = False
+                g = int(30 + t["raid_strength"] * 2)
+                resources["Gold"] += g
+                rewards.append(f"{t['name']} relieved: +{g} gold from the enemy camp.")
+                log_event(f"{L['name'] if L else 'A legion'} relieved {t['name']}.", True)
+            if c:
+                commander_xp(c, 2 if victory else 1)
+            return rewards
+        if victory:
+            if mission == "Raid / Blockade":
+                g = int(30 + t["strength"] * 2)
+                resources["Gold"] += g
+                t["strength"] = max(8, t["strength"] - 6)
+                rewards.append(f"Raided {t['name']}: +{g} gold.")
+            elif t["owner"] != 1:
+                t["owner"] = 1
+                t["faction"] = "Realm"
+                t["raid"] = 0.0
+                sup = seed_supplies(t)
+                g = int(t["gold"] * 1.5)
+                resources["Gold"] += g
+                rewards.append(f"{t['name']} captured: +{g} gold.")
+                rewards.append(sup)
+                log_event(f"{L['name'] if L else 'A legion'} captured {t['name']}.", True)
+            if c:
+                commander_xp(c, 2)
+        elif c:
+            commander_xp(c, 1)
+    return rewards
+
+def finalize_scenario(b):
+    global battle_report, ROSTER_READY
+    if b["result"] is not None:
+        return
+    scn = b["scn"]
+    victory = b["outcome"] == "VICTORY"
+    S = b.get("support", 0.0)
+    dead_ids, wounded, rewards = [], 0, []
+    friendly_dead = {k: 0 for k in army}
+    ROSTER_READY = False
+    for u in b["units"]:
+        if u.side != "player" or u.support:
+            continue
+        for sid in u.sids:
+            s = by_id(sid)
+            if s is None:
+                continue
+            s["battles"] += 1
+            s["kills"] += u.kills // max(1, len(u.sids))
+            if u.dead:
+                if random.random() < 0.15 + 0.25 * S:
+                    s["inj"] = min(100.0, 80.0 + random.random() * 15)
+                    wounded += 1
+                else:
+                    dead_ids.append(sid)
+            else:
+                loss = 1.0 - clamp(u.hp / max(1.0, u.maxhp), 0.0, 1.0)
+                s["inj"] = min(100.0, s["inj"] + loss * 75.0 * random.uniform(0.6, 1.2))
+    for sid in dead_ids:
+        s = by_id(sid)
+        if s:
+            friendly_dead[s["kind"]] += 1
+            ranks[s["kind"]][s["rank"]] = max(0, ranks[s["kind"]][s["rank"]] - 1)
+    grant_battle_xp(b, victory, rewards)
+    gone = set(dead_ids)
+    roster[:] = [s for s in roster if s["id"] not in gone]
+    ROSTER_READY = True
+    sync_army()
+    if dead_ids:
+        rewards.append(f"{len(dead_ids)} soldiers died.")
+    if wounded:
+        rewards.append(f"{wounded} soldiers were pulled from the field alive.")
+    resolve_scenario(scn, victory, b, rewards)
+    b["result"] = {"outcome": b["outcome"], "name": scn["name"], "friendly_dead": friendly_dead,
+                   "enemy_dead": dict(b["dead"]["enemy"]), "survivors": dict(army),
+                   "rewards": rewards, "gear": [], "time": b["t"]}
+    if not b.get("headless"):
+        battle_report = b["result"]
+    else:
+        log_event(f"{scn['text']}: {b['outcome'].lower()}.")
+
+def new_cv_id():
+    global next_cv
+    next_cv += 1
+    return next_cv
+tutorial_done = {}
+# -------------------- UPDATE 0.5.4: SETTLEMENTS, CONVOY ESCORTS, SUPPLIES, AUTO LEGIONS ----
+
+# ---- settlements: one per owned territory, manned by that territory's guards
+
+SETTLE_TYPES = ["Watch Post", "Fort", "Village", "Supply Depot"]
+SETTLE_SHORT = {"Watch Post": "More warning, safer roads, archers shoot farther.",
+                "Fort": "Defenders get cover and +7% toughness per level.",
+                "Village": "+20% rent per level; defenders fight among houses.",
+                "Supply Depot": "Bigger stock, faster healing, cheaper legions here."}
+SETTLE_INFO = {
+    "Watch Post": {"cost": {"Wood": 40, "Stone": 20}, "max": 3,
+                   "desc": "Sentries give +15 s of warning per level, cut ambush risk on nearby roads and "
+                           "let guards' archers shoot farther."},
+    "Fort": {"cost": {"Wood": 80, "Stone": 70, "Gold": 40}, "max": 3,
+             "desc": "Palisade and towers: defenders fight behind cover and are tougher (+7% per level)."},
+    "Village": {"cost": {"Wood": 70, "Stone": 20, "Gold": 30}, "max": 3,
+                "desc": "Homes and barns: +20% rent per level and defenders fight among the houses."},
+    "Supply Depot": {"cost": {"Wood": 60, "Stone": 40, "Gold": 30}, "max": 3,
+                     "desc": "Stores captured supplies (bigger stock), heals guards faster and cuts "
+                             "upkeep of legions stationed here."},
+}
+settle_pick = "Watch Post"
+
+def settle_cost(kind, level):
+    return {k: v * level for k, v in SETTLE_INFO[kind]["cost"].items()}
+
+def settle_at(x, y):
+    t = territories[y][x]
+    s = t.get("settle")
+    if s and t["owner"] == 1 and s.get("type") in SETTLE_INFO:
+        return s
+    return None
+
+def settle_manning(x, y):
+    # Guards turn a settlement into a tactical advantage. Empty, it gives 35% of its effect.
+    g = duty_count(tile_key("grd", x, y))
+    man = 0.35 + 0.65 * clamp(g / 8.0, 0.0, 1.0)
+    if territories[y][x].get("guard_mode") == "GARRISON":
+        man *= 1.2
+    return man
+
+def settle_effect(x, y, kind):
+    # Strength 0..~3.6 of a settlement of this kind at this tile (level times manning).
+    s = settle_at(x, y)
+    if not s or s["type"] != kind:
+        return 0.0
+    return s["level"] * settle_manning(x, y)
+
+def settle_warning(x, y):
+    return 15.0 * settle_effect(x, y, "Watch Post")
+
+def settle_route_factor(x, y):
+    # Convoys are safer on and next to a watch post or fort.
+    f = 1.0
+    for dx, dy, w in ((0, 0, 1.0), (1, 0, 0.5), (-1, 0, 0.5), (0, 1, 0.5), (0, -1, 0.5)):
+        nx, ny = x + dx, y + dy
+        if 0 <= nx < MAP_W and 0 <= ny < MAP_H:
+            f -= w * (0.05 * settle_effect(nx, ny, "Watch Post") + 0.03 * settle_effect(nx, ny, "Fort"))
+    return clamp(f, 0.5, 1.0)
+
+def settle_battle_mods(x, y):
+    # (toughness multiplier, damage multiplier, archer range multiplier) for defenders.
+    hp = dmg = rng = 1.0
+    if settle_at(x, y):
+        hp += 0.07 * settle_effect(x, y, "Fort") + 0.03 * settle_effect(x, y, "Village") \
+            + 0.02 * settle_effect(x, y, "Watch Post")
+        dmg += 0.03 * settle_effect(x, y, "Watch Post") + 0.02 * settle_effect(x, y, "Fort")
+        rng += 0.06 * settle_effect(x, y, "Watch Post")
+    return hp, dmg, rng
+
+def settle_rent_mult(x, y):
+    s = settle_at(x, y)
+    return 1.0 + 0.2 * s["level"] if s and s["type"] == "Village" else 1.0
+
+def settle_stock_cap(x, y):
+    s = settle_at(x, y)
+    return 150.0 + (75.0 * s["level"] if s and s["type"] == "Supply Depot" else 0.0)
+
+def settle_label(t):
+    s = t.get("settle")
+    return f"{s['type']} L{s['level']}" if s else "none"
+
+def build_settlement(x, y, kind):
+    t = territories[y][x]
+    if t["owner"] != 1 or (x, y) == CAPITAL:
+        notify("Settlements go on your captured territories.")
+        return False
+    if t["raid"] > 0:
+        notify("Break the blockade first.")
+        return False
+    s = t.get("settle")
+    if s and s["type"] == kind:
+        if s["level"] >= SETTLE_INFO[kind]["max"]:
+            notify(f"{kind} is already at its maximum level.")
+            return False
+        lvl = s["level"] + 1
+    elif s:
+        notify("Raze the old settlement first.")
+        return False
+    else:
+        lvl = 1
+    cost = settle_cost(kind, lvl)
+    if not can_pay(cost):
+        notify("Need " + cost_text(cost) + ".")
+        return False
+    pay(cost)
+    t["settle"] = {"type": kind, "level": lvl}
+    notify(f"{kind} {'built' if lvl == 1 else 'upgraded to level ' + str(lvl)} at {t['name']}.")
+    if lvl == 1:
+        tutorial_done["settle"] = True
+    return True
+
+def raze_settlement(x, y):
+    t = territories[y][x]
+    if t.get("settle"):
+        t["settle"] = None
+        notify(f"The settlement at {t['name']} was torn down.")
+
+def settle_button(key):
+    global settle_pick
+    if key.startswith("STL_PICK_"):
+        settle_pick = key[9:]
+        return True
+    if key in ("STL_BUILD", "STL_UP", "STL_RAZE"):
+        x, y = selected_tile
+        if key == "STL_BUILD":
+            build_settlement(x, y, settle_pick)
+        elif key == "STL_UP":
+            s = territories[y][x].get("settle")
+            if s:
+                build_settlement(x, y, s["type"])
+        else:
+            raze_settlement(x, y)
+        return True
+    return False
+
+# ---- supplies that come with captured land
+
+def seed_supplies(t):
+    # A captured territory arrives with its own stores; the first convoy carries them home.
+    st = t["strength"]
+    res = t.get("res", "Wood")
+    sup = {"Food": int(18 + t["food"] * 0.9), "Gold": int(8 + t["gold"] * 0.6),
+           res: int(16 + st * 0.6)}
+    t["stock"] = {k: 0.0 for k in RES_KEYS}
+    for k, v in sup.items():
+        t["stock"][k] = float(min(150, t["stock"].get(k, 0.0) + v))
+    t["supplied"] = True
+    return "Supplies seized (a convoy will bring them): " + ", ".join(f"{v} {k.lower()}" for k, v in sup.items())
+
+def clear_tile_ownership(t):
+    # Called when a territory leaves your hands: its settlement and posts go with it.
+    t["settle"] = None
+    t["defending"] = False
+
+# ---- soldiers on duty: audit so no soldier is ever stuck on a post that no longer exists
+
+def audit_duties():
+    live_cv = set(cv.get("id") for cv in convoys)
+    live_leg = set(L["id"] for L in legions)
+    for row in territories:
+        for t in row:
+            if t["owner"] != 1 and t.get("settle"):
+                clear_tile_ownership(t)
+    for s in roster:
+        d = s["duty"]
+        if d == "reserve":
+            continue
+        kind, _, arg = d.partition(":")
+        ok = True
+        if kind == "sec":
+            ok = False                       # 0.5.3 territory squads became per-convoy escorts
+        elif kind == "esc":
+            ok = arg.isdigit() and int(arg) in live_cv
+        elif kind == "grd":
+            try:
+                x, y = [int(v) for v in arg.split(",")]
+                ok = territories[y][x]["owner"] == 1
+            except Exception:
+                ok = False
+        elif kind == "leg":
+            ok = arg.isdigit() and int(arg) in live_leg
+        else:
+            ok = False
+        if not ok:
+            s["duty"] = "reserve"
+
+def busy_ids():
+    # Soldiers already committed to a pending or running scenario fight there only.
+    out = set()
+    for p in pings:
+        out.update(p["scn"].get("ids", []))
+    if battle is not None and battle.get("result") is None and battle.get("scn"):
+        out.update(battle["scn"].get("ids", []))
+    if battle is not None and battle.get("result") is None:
+        out.update(battle.get("backup_ids", ()))
+    return out
+
+# ---- per-convoy escort squads
+
+ESCORT_SIZES = [0, 5, 10, 15, 20]
+escort_size = 5
+ESC_KEEP = 5                                # reserve soldiers that never leave with a convoy
+
+def esc_duty(cv):
+    if "id" not in cv:
+        cv["id"] = new_cv_id()
+    return "esc:%d" % cv["id"]
+
+def escort_ids(cv, fit_only=True):
+    ids = duty_ids(esc_duty(cv))
+    if fit_only:
+        ids = [i for i in ids if by_id(i) and by_id(i)["inj"] < 70]
+    return ids
+
+def take_escort(cv, n, notify_fail=False):
+    # Moves up to n fit reserve soldiers (fast riders and Rank 2-3 first) onto this convoy.
+    n = min(n, reserve_count() - ESC_KEEP)
+    if n <= 0:
+        if notify_fail:
+            notify(f"Keep at least {ESC_KEEP} soldiers at home.")
+        return 0
+    pool = [s for s in roster if s["duty"] == "reserve" and s["inj"] < 50]
+    pool.sort(key=lambda s: (s["kind"] != "Cavalry", abs(s["rank"] - 2.5)))
+    take = pool[:n]
+    for s in take:
+        s["duty"] = esc_duty(cv)
+    return len(take)
+
+def drop_escort(cv, n=None):
+    ids = [s for s in roster if s["duty"] == esc_duty(cv)]
+    if n is not None:
+        ids = ids[:n]
+    for s in ids:
+        s["duty"] = "reserve"
+    return len(ids)
+
+def end_convoy(cv):
+    drop_escort(cv)
+    if cv in convoys:
+        convoys.remove(cv)
+
+def cv_label(cv):
+    sx, sy = cv["src"]
+    return f"Convoy {cv['id']} from {territories[sy][sx]['name'][:10]}"
+
+def cv_pos_name(cv):
+    i = min(cv["i"], len(cv["path"]) - 1)
+    x, y = cv["path"][i]
+    return territories[y][x]["name"][:10]
+
+# ---- automatic legions
+
+AUTO = "Auto (all duties)"
+STANCES = ["DEFENSIVE", "BALANCED", "AGGRESSIVE"]
+
+def auto_legions():
+    return [L for L in legions if L["mission"] == AUTO]
+
+def legion_cover():
+    # Ready Auto legions patrol every road: fewer ambushes everywhere.
+    n = sum(1 for L in auto_legions() if L.get("ready"))
+    return 1.0 - min(0.3, 0.08 * n)
+
+def legion_help(ids, strength, x, y, faction_note=""):
+    # Auto legions respond anywhere. They join the fight when the local force is not clearly enough.
+    # Returns (ids, T, helpers).
+    T = 2
+    helpers = []
+    need = 1.15 * enemy_value(strength)
+    busy = busy_ids()
+    if force_value(ids) >= need:
+        return ids, T, helpers
+    ids = list(ids)
+    for L in sorted(auto_legions(), key=lambda L: abs(L["pos"][0] - x) + abs(L["pos"][1] - y)):
+        if not L.get("ready"):
+            continue
+        add = [i for i in duty_ids("leg:%d" % L["id"])
+               if i not in ids and i not in busy and by_id(i) and by_id(i)["inj"] < 70]
+        if len(add) < 3:
+            continue
+        ids += add
+        helpers.append(L)
+        T = max(T, legion_T(L))
+        L["pos"] = [x, y]
+        L["status"] = f"Fighting at {territories[y][x]['name']}"
+        L["done"] = L.get("done", 0) + 1
+        if force_value(ids) >= need:
+            break
+    return ids, T, helpers
+
+def legion_unit_ids(L):
+    return [i for i in duty_ids("leg:%d" % L["id"]) if by_id(i) and by_id(i)["inj"] < 70]
+
+def exposed_tiles():
+    out = []
+    for y in range(MAP_H):
+        for x in range(MAP_W):
+            t = territories[y][x]
+            if t["owner"] == 1 and (x, y) != CAPITAL:
+                out.append((route_risk(x, y, 0) + (0.3 if t["raid"] > 0 else 0.0), x, y))
+    out.sort(reverse=True)
+    return out
+
+def auto_legion_tick(L, ids):
+    # Priorities: 1 relieve blockades and invasions, 2 stay ready to answer ambushes and raids anywhere,
+    # 3 (stance) clear nearby free land and raid rival kingdoms, 4 sit on the most exposed road.
+    stance = L.get("stance", "BALANCED")
+    busy = busy_ids()
+    fit = [i for i in ids if i not in busy]
+    c = cmd_by_id(L["cmd"]) if L["cmd"] else None
+    L["ready"] = True
+    blocked = [(territories[y][x]["raid_strength"], x, y) for y in range(MAP_H) for x in range(MAP_W)
+               if territories[y][x]["owner"] == 1 and territories[y][x]["raid"] > 0
+               and not territories[y][x].get("defending")]
+    blocked.sort(reverse=True)
+    for stn, x, y in blocked:
+        t = territories[y][x]
+        fac = "Kingdom" if t.get("invade") else t["raid_faction"]
+        if len(fit) < 3:
+            break
+        if force_value(fit) < 0.75 * enemy_value(stn):
+            L["status"] = f"Too weak to relieve {t['name']}"
+            continue
+        if any(p["scn"].get("legion") == L["id"] for p in pings):
+            break
+        t["defending"] = True
+        L["status"] = f"Relieving {t['name']}"
+        L["pos"] = [x, y]
+        queue_scenario({"kind": "legion", "legion": L["id"], "mission": "Relieve",
+                        "ids": list(fit), "T": legion_T(L), "cmd_name": c["name"] if c else "Sergeant",
+                        "tile": [x, y], "enemy": {"strength": stn, "faction": fac},
+                        "style": c.get("style") if c else None, "name": t["name"],
+                        "text": f"{L['name']} marches to break the {'invasion' if t.get('invade') else 'blockade'} at {t['name']}"})
+        return
+    if stance != "DEFENSIVE" and len(fit) >= 5 and not any(p["scn"].get("legion") == L["id"] for p in pings):
+        target = None
+        edge = 1.25 if stance == "BALANCED" else 1.0
+        cands = []
+        for y in range(MAP_H):
+            for x in range(MAP_W):
+                t = territories[y][x]
+                if not adjacent_to_kingdom(x, y) or t["owner"] == 1:
+                    continue
+                if t["owner"] == 0:
+                    cands.append((t["strength"], x, y, "Clear Factions"))
+                elif stance == "AGGRESSIVE":
+                    cands.append((t["strength"] + 4, x, y, "Raid / Blockade"))
+        cands.sort()
+        for stn, x, y, mission in cands:
+            t = territories[y][x]
+            if force_value(fit) >= edge * enemy_value(t["strength"]):
+                target = (x, y, mission)
+                break
+        if target:
+            x, y, mission = target
+            t = territories[y][x]
+            L["status"] = f"Marching on {t['name']}"
+            queue_scenario({"kind": "legion", "legion": L["id"], "mission": mission,
+                            "ids": list(fit), "T": legion_T(L), "cmd_name": c["name"] if c else "Sergeant",
+                            "tile": [x, y], "enemy": {"strength": t["strength"], "faction": t["faction"]},
+                            "style": c.get("style") if c else None, "name": t["name"],
+                            "text": f"{L['name']} attacks {t['name']}"})
+            return
+    ex = exposed_tiles()
+    if ex:
+        L["pos"] = [ex[0][1], ex[0][2]]
+        L["status"] = f"Patrolling: on station at {territories[ex[0][2]][ex[0][1]]['name']}"
+    else:
+        L["status"] = "On station (nothing to protect yet)"
+
+def depot_discount(L):
+    x, y = L["pos"]
+    s = settle_at(x, y)
+    return 0.2 * s["level"] if s and s["type"] == "Supply Depot" else 0.0
+
+def depot_heal_bonus(s):
+    d = s["duty"]
+    if d.startswith("grd:"):
+        try:
+            x, y = [int(v) for v in d[4:].split(",")]
+        except Exception:
+            return 1.0
+        st = settle_at(x, y)
+        if st and st["type"] == "Supply Depot":
+            return 1.0 + 0.4 * st["level"]
+    return 1.0
+
+# ---- training grounds: slow, steady drilling of the reserve
+
+_tg_t = [0.0]
+
+def training_ground_tick(dt):
+    n = blevels["Training Grounds"]
+    if n <= 0 or training_cap <= 0:
+        _tg_t[0] = 0.0
+        return
+    _tg_t[0] += dt
+    if _tg_t[0] < max(15.0, 50.0 - 8.0 * n):
+        return
+    _tg_t[0] = 0.0
+    cap = min(training_cap, 2 + n)
+    drilled = 0
+    for _ in range(n):
+        best = None
+        for kind in army:
+            for r in range(cap):
+                if ranks[kind][r] > 0 and (best is None or r < best[0]):
+                    best = (r, kind)
+                    break
+        if best is None:
+            break
+        r, kind = best
+        g, f = 3 * (r + 1), 1
+        if resources["Gold"] < g or resources["Food"] < f:
+            break
+        resources["Gold"] -= g
+        resources["Food"] -= f
+        ranks[kind][r] -= 1
+        ranks[kind][r + 1] += 1
+        drilled += 1
+    if drilled:
+        sync_army()
+        log_event(f"Training Grounds: {drilled} soldier{'s' if drilled > 1 else ''} drilled a rank higher.")
+
+# ---- 0.5.5: raw-material market, so no material can ever lock the game
+
+RAW_PRICES = {"Leather": 6, "Tin": 9, "Charcoal": 4, "Copper": 7, "Iron Ore": 6, "Wood": 3, "Stone": 3}
+
+def missing_text(cost):
+    out = []
+    for k, v in cost.items():
+        have = int(resources.get(k, 0))
+        if have < v:
+            out.append(f"{v - have} more {k}")
+    return ", ".join(out) if out else "nothing"
+
+def buy_raw(name, n=10):
+    price = RAW_PRICES[name] * n
+    if resources["Gold"] < price:
+        notify(f"Need {price} gold for {n} {name}.")
+        return
+    resources["Gold"] -= price
+    resources[name] += n
+    notify(f"Bought {n} {name} for {price} gold.")
+    play_sound("coin", 0.5)
+
+# -------------------- BATTLE SIMULATION ---------------------
+
+ORDERS = ["ADVANCE", "HOLD", "SHIELD WALL", "CHARGE", "FLANK", "RETREAT"]
+ORDER_COLORS = {"ADVANCE": (230, 200, 110), "HOLD": (90, 150, 255),
+                "SHIELD WALL": (90, 200, 120), "CHARGE": (235, 80, 70),
+                "FLANK": (245, 220, 80), "RETREAT": (235, 235, 235)}
+DEFAULT_KIT = {"armor": (1, 1), "helm": (0, 1), "shield": (0, 1), "weapon": (0, 1)}
+
+class Soldier:
+    def __init__(self, side, kind, x, y, hp_mult, dmg_mult, weight,
+                 rank=1, kit=None, support=False, skill=None, disc=None):
+        st = UNIT_STATS[kind]
+        d = 1 if side == "player" else -1
+        self.side = side
+        self.kind = kind
+        self.support = support
+        self.rank = rank
+        self.skill = int(clamp(skill if skill else RANKS[rank][1], 1, 10))
+        self.disc = int(clamp(disc if disc else RANKS[rank][2], 1, 10))
+        sk = self.skill
+        self.p_guard = 0.96 if sk >= 2 else 1.0
+        self.p_shove = (0.12 if sk >= 4 else 0.0) * (2.0 if sk >= 10 else 1.0)
+        self.p_riposte = 0.0 if sk < 5 else (0.6 if sk >= 9 else 0.4)
+        self.p_rip_dmg = 0.9 if sk >= 9 else 0.5
+        self.p_feint = 0.05 if sk >= 6 else 0.0
+        self.p_bind = 0.5 if sk >= 7 else 0.0
+        self.p_flow = 0.05 if sk >= 8 else 0.0
+        self.crit_bonus = 0.10 if sk >= 10 else 0.0
+        self.hunt = None
+        self.kit = kit or DEFAULT_KIT
+        qa, qw = self.kit["armor"][1], self.kit["weapon"][1]
+        self.dr = clamp(0.05 * (self.kit["armor"][0] - 1)
+                        + (0.03 if qa == 2 else -0.03 if qa == 0 else 0.0), 0.0, 0.4)
+        self.crit_resist = clamp(0.1 * self.kit["helm"][0], 0.0, 0.5)
+        self.parry_bonus = 0.03 * self.kit["shield"][0]
+        self.arrow_dr = 0.08 * self.kit["shield"][0]
+        self.shielded = (kind in ("Infantry", "Spearmen") and not support and self.kit["shield"][0] > 0)
+        self.moving = False
+        self.cover = None
+        self.cover_t = random.random() * 0.5
+        wmult = 1.0 + 0.05 * self.kit["weapon"][0] + (0.05 if qw == 2 else -0.05 if qw == 0 else 0.0)
+        self.home = (float(x), float(y))
+        # Armies start off-screen and march into position.
+        self.x = float(x) - d * 170.0
+        self.y = float(y)
+        self.weight = weight
+        self.maxhp = st["hp"] * hp_mult * weight
+        self.hp = self.maxhp
+        self.dmg = st["dmg"] * dmg_mult * weight * (0.75 + 0.05 * self.skill) * wmult
+        self.range = st["range"]
+        self.speed = st["speed"]
+        cd = st["cd"]
+        if kind == "Archers":
+            cd *= SKILL_RELOAD[self.skill - 1] * (0.92 if self.skill >= 8 else 1.0)
+        else:
+            cd *= 1.35 - 0.06 * self.skill
+        if self.skill >= 10:
+            cd *= 0.9
+        self.cd = cd
+        self.timer = random.uniform(0.0, cd)
+        self.retarget = random.uniform(0.0, 0.5)
+        self.target = None
+        self.alive = True
+        self.dead = False
+        self.fled = False
+        self.state = "fight"
+        self.swing = 0.0
+        self.swing_dir = (d, 0.0)
+        self.hurt = 0.0
+        self.face = d
+        self.charge = (kind == "Cavalry")
+        self.reserve_until = 0.0
+        self.flank = 60.0 if y < WORLD_H / 2.0 else WORLD_H - 60.0
+        self.stam = 100.0
+        self.kills = 0
+        self.sq = None
+        self.hold = None
+        self.protect = rank >= 7 and not support
+        self.gesture = 0.0
+        self.mounted = False
+        self.sids = []
+        self.name = None
+        self.look = None
+        self.inj = 0.0
+
+def place_block(n, x0, d, cy, spacing_y, max_per_col, spacing_x):
+    pts = []
+    for i in range(n):
+        col = i // max_per_col
+        idx = i % max_per_col
+        in_col = min(max_per_col, n - col * max_per_col)
+        pts.append((x0 - d * col * spacing_x,
+                    cy + (idx - (in_col - 1) / 2.0) * spacing_y))
+    return pts
+
+def make_formation(side, roster, hp_m, dmg_m):
+    # roster is sorted by rank (best first): veterans take the front ranks.
+    d = 1 if side == "player" else -1
+    front_x = 340.0 if side == "player" else WORLD_W - 340.0
+    mid = WORLD_H / 2.0
+    by = {k: [r for r in roster if r["kind"] == k] for k in UNIT_ORDER}
+    units = []
+
+    def add(r, p):
+        u = Soldier(side, r["kind"], p[0], p[1], hp_m[r["kind"]],
+                    dmg_m[r["kind"]], r["weight"], r["rank"], r["kit"],
+                    skill=r.get("skill"), disc=r.get("disc"))
+        u.sids = r.get("sids", [])
+        u.name = r.get("name") or gen_name()
+        u.look = r.get("look") or make_look()
+        u.inj = r.get("inj", 0.0)
+        u.tint = r.get("tint")
+        if u.inj > 0:
+            f = u.inj / 100.0
+            u.maxhp *= 1.0 - 0.4 * f
+            u.hp = u.maxhp
+            u.dmg *= 1.0 - 0.3 * f
+            u.speed *= 1.0 - 0.25 * f
+        units.append(u)
+    n_sp, n_inf = len(by["Spearmen"]), len(by["Infantry"])
+    pts = place_block(n_sp + n_inf, front_x, d, mid, 22, 14, 18)
+    pts.sort(key=lambda p: -abs(p[1] - mid))      # spearmen take the outer ends
+    sp_slots = sorted(pts[:n_sp], key=lambda p: abs(p[0] - front_x))
+    inf_slots = sorted(pts[n_sp:], key=lambda p: abs(p[0] - front_x))
+    for r, p in zip(by["Spearmen"], sp_slots):
+        add(r, p)
+    for r, p in zip(by["Infantry"], inf_slots):
+        add(r, p)
+    for r, p in zip(by["Archers"], place_block(len(by["Archers"]), front_x - d * 80, d, mid, 26, 12, 20)):
+        add(r, p)
+    cav = by["Cavalry"]
+    top = place_block((len(cav) + 1) // 2, front_x - d * 30, d, 70, 20, 4, 20)
+    bot = place_block(len(cav) // 2, front_x - d * 30, d, WORLD_H - 70, 20, 4, 20)
+    for i, r in enumerate(cav):
+        add(r, top.pop(0) if (i % 2 == 0 and top) or not bot else bot.pop(0))
+    return units
+
+def make_cluster(side, hp_mult, mounted):
+    d = 1 if side == "player" else -1
+    bx = (340.0 if side == "player" else WORLD_W - 340.0) - d * 170.0
+    mid = WORLD_H / 2.0
+    cmd = Soldier(side, "Commander", bx, mid, hp_mult, 1.0, 1, 7, None, True)
+    cmd.mounted = mounted
+    bearer = Soldier(side, "Bearer", bx, mid - 20, 1.0, 1.0, 1, 4, None, True)
+    musician = Soldier(side, "Musician", bx, mid + 20, 1.0, 1.0, 1, 3, None, True)
+    return {"Commander": cmd, "Bearer": bearer, "Musician": musician}
+
+def build_squads(units, side):
+    squads = {}
+    for kind in UNIT_ORDER:
+        us = [u for u in units if u.side == side and u.kind == kind and not u.support]
+        if us:
+            sq = {"kind": kind, "side": side, "units": us, "order": "ADVANCE",
+                  "pending": None, "order_t": -99.0, "flash": 0.0, "shock": 0.0, "routed": False,
+                  "start": len(us), "disc": sum(u.disc for u in us) / float(len(us))}
+            for u in us:
+                u.sq = sq
+            ax = sum(u.home[0] for u in us) / len(us)
+            ay = sum(u.home[1] for u in us) / len(us)
+            sq.update({"form": kind != "Cavalry", "ax": ax, "ay": ay, "ax0": ax,
+                       "speed": min(u.speed for u in us)})
+            for u in us:
+                u.off = (u.home[0] - ax, u.home[1] - ay)
+            squads[kind] = sq
+    return squads
+
+def enemy_kit(strength, kind):
+    def q():
+        return random.choice((0, 0, 1, 1, 1, 2)) if strength > 25 else random.choice((0, 0, 0, 1, 1, 1))
+    return {"armor": (int(clamp(1 + strength // 9 + random.randint(-1, 1), 1, 6)), q()),
+            "helm": (int(clamp(strength // 10 + random.randint(-1, 1), 0, 4)), q()),
+            "shield": ((int(clamp(strength // 14 + random.randint(-1, 0), 0, 3)), q())
+                       if kind in ("Infantry", "Spearmen") else (0, 1)),
+            "weapon": (int(clamp(strength // 9 + random.randint(-1, 1), 0, 5)), q())}
+
+def start_battle(tx, ty, relief=False, scn=None, headless=False):
+    global battle, state, battle_paused, battle_speed, battle_acc, duck_timer, selected_strategy
+    if not headless:
+        init_audio()
+    tile = territories[ty][tx]
+    if scn:
+        tile = {"strength": scn["enemy"]["strength"], "faction": scn["enemy"]["faction"],
+                "name": scn.get("name", tile["name"]), "gold": 0, "food": 0}
+    elif relief:
+        tile = {"strength": tile["raid_strength"], "faction": tile["raid_faction"],
+                "name": tile["name"], "gold": 0, "food": 0}
+    style = FACTION_STYLE.get(tile.get("faction", "Kingdom"), FACTION_STYLE["Kingdom"])
+    if scn:
+        roster = entries_from([s for s in (by_id(i) for i in scn["ids"]) if s and s["inj"] < 70])
+    else:
+        roster = player_roster_entries()
+    if not roster:
+        if not headless:
+            notify("Your soldiers are too wounded to fight.")
+        return None
+    army_l = {k: sum(r["weight"] for r in roster if r["kind"] == k) for k in UNIT_ORDER}
+    ranks_l = {k: [0] * 9 for k in UNIT_ORDER}
+    for r in roster:
+        ranks_l[r["kind"]][r["rank"]] += r["weight"]
+    n = sum(army_l.values())
+    roster.sort(key=lambda r: -r["rank"])
+    assign_kits(roster)
+    guard = 1.0 + min(0.15, 0.03 * (blevels["Watchtower"] + blevels["Walls"]
+                                      + blevels["Gatehouse"]))
+    hp_m = {k: guard for k in army}
+    dmg_m = {k: 1.0 for k in army}
+    # The commander alone picks the battle plan.
+    T = scn["T"] if scn else player_tactics()
+    tot_n = float(max(1, n))
+    shares = {k: army_l[k] / tot_n for k in army}
+    p_est = sum(army_l[k] * (1.0 + 0.12 * sum(r * c for r, c in enumerate(ranks_l[k])) / max(1, army_l[k]))
+                for k in army)
+    ratio = p_est / max(1.0, enemy_force_size(tile) * (1.0 + tile["strength"] / 120.0))
+    strat = choose_strategy(T, shares, ratio)
+    selected_strategy = strat
+    p_thresh = 0.6 if strat == "RETREAT" else 0.2
+    apply_strategy_mods(strat, T, hp_m, dmg_m)
+    env = make_env(tile_terrain(tx, ty))
+    field_kind = build_field(env, tx, ty, tile)
+    pre = {"env": env, "tactic": {}, "style": {}, "surprise": {"player": 0.0, "enemy": 0.0}}
+    pstyle = (scn.get("style") or SCN_STYLE.get(scn["kind"])) if scn else commander.get("style", "Counter-Puncher")
+    setup_command(pre, "player", T, pstyle, shares, ratio, hp_m, dmg_m)
+    sbonus = None
+    if (scn or relief) and settle_at(tx, ty):
+        # Defending your own settlement: its guards earn a tactical advantage.
+        hpx, dmx, rgx = settle_battle_mods(tx, ty)
+        for k in hp_m:
+            hp_m[k] *= hpx
+            dmg_m[k] *= dmx
+        stl = territories[ty][tx]["settle"]
+        sbonus = {"type": stl["type"], "level": stl["level"], "hp": hpx, "dmg": dmx, "rng": rgx}
+    # Enemy army scales with the territory's strength (and so do its ranks and kit).
+    st = tile["strength"]
+    total = scn["count"] if scn and scn.get("count") else enemy_force_size(tile)
+    mix = style["mix"]
+    ec = {"Infantry": int(round(total * mix[0])), "Spearmen": int(round(total * mix[1])),
+          "Archers": int(round(total * mix[2])),
+          "Cavalry": int(round(total * mix[3])) if total >= 10 else 0}
+    ec["Infantry"] = max(0, ec["Infantry"] + total - sum(ec.values()))
+    e_roster = []
+    for kind in UNIT_ORDER:
+        for _ in range(ec[kind]):
+            rk = int(clamp(round(random.gauss(st / 9.0 + style["rank"], 0.8)), 0, 7))
+            lk = make_look()
+            e_roster.append({"kind": kind, "rank": rk, "weight": 1,
+                             "kit": enemy_kit(max(0, st + style["kit"]), kind),
+                             "name": gen_name(lk["sex"]), "look": lk})
+    e_roster.sort(key=lambda r: -r["rank"])
+    e_hp = (1.0 + st / 250.0) * style["hp"]
+    e_dmg = (1.0 + st / 400.0) * style["dmg"]
+    e_hp_d = {k: e_hp for k in ec}
+    e_dmg_d = {k: e_dmg for k in ec}
+    e_T = max(1, enemy_tactics(st) - style["tac"])
+    etot = float(max(1, sum(ec.values())))
+    e_share = {k: ec[k] / etot for k in ec}
+    setup_command(pre, "enemy", e_T, pick_style(tile.get("faction", "Kingdom")), e_share,
+                  1.0 / max(0.05, ratio), e_hp_d, e_dmg_d)
+    units = make_formation("player", roster, hp_m, dmg_m)
+    units += make_formation("enemy", e_roster, e_hp_d, e_dmg_d)
+    if strat == "RESERVE":
+        inf = [u for u in units if u.side == "player" and u.kind == "Infantry"]
+        for u in inf[:max(1, int(len(inf) * 0.3))]:
+            u.reserve_until = 14.0
+    cmd_hp = 1.0 + 0.1 * ((T if scn else commander["level"]) - 1)
+    clusters = {"player": make_cluster("player", cmd_hp, army_l["Cavalry"] > 0),
+                "enemy": make_cluster("enemy", 0.8 + st / 60.0, total >= 14)}
+    for side in ("player", "enemy"):
+        units += list(clusters[side].values())
+    squads = {"player": build_squads(units, "player"), "enemy": build_squads(units, "enemy")}
+    b = {
+        "t": 0.0, "units": units, "arrows": [], "effects": [], "corpses": [],
+        "signals": [], "banners": [], "sfx": [], "volley": 0, "volley_t": 0.0,
+        "squads": squads, "cmd": clusters,
+        "fallen": {"player": False, "enemy": False},
+        "repl": {"player": 0.0, "enemy": 0.0},
+        "repl_done": {"player": False, "enemy": False},
+        "target": (tx, ty), "name": tile["name"], "strategy": strat,
+        "tac": {"player": T, "enemy": max(1, enemy_tactics(st) - style["tac"])},
+        "relief": relief, "faction": tile.get("faction", "Kingdom"), "loot": style["loot"],
+        "think": {"player": 0.0, "enemy": 0.0}, "log": [], "withdraw": False,
+        "start": {"player": dict(army_l), "enemy": dict(ec)},
+        "dead": {"player": {k: 0 for k in army}, "enemy": {k: 0 for k in army}},
+        "dead_r": {"player": {}, "enemy": {}},
+        "dead_units": {"player": 0, "enemy": 0},
+        "n_units": {"player": max(1, sum(1 for u in units if u.side == "player" and not u.support)),
+                    "enemy": max(1, sum(1 for u in units if u.side == "enemy" and not u.support))},
+        "marks": {"prints": [], "blood": [], "drops": []}, "print_t": 0.0, "print_c": 0,
+        "civs": make_civilians(), "support": support_level(),
+        "p_thresh": p_thresh, "first_blood": False, "over": False,
+        "end_timer": 0.0, "outcome": None, "result": None,
+        "scn": scn, "headless": headless, "fx": [], "env": env,
+        "tactic": pre["tactic"], "style": pre["style"], "surprise": pre["surprise"],
+        "grid": env["grid"], "field": field_kind,
+        "settle": sbonus, "rng_p": sbonus["rng"] if sbonus else 1.0,
+        "hpm_p": hp_m, "dmgm_p": dmg_m
+    }
+    if pstyle == "Opportunist":
+        b["loot"] = b["loot"] * 1.25
+    post_deploy(b)
+    setup_weather(b)
+    layout_battle(b)
+    if headless:
+        return b
+    battle = b
+    battle_paused = False
+    battle_speed = 1
+    battle_acc = 0.0
+    duck_timer = 0.0
+    reset_camera()
+    state = "BATTLE"
+    notify("Battle for " + tile["name"] + " begins! " + (scn.get("cmd_name", "The captain") if scn else commander["name"])
+           + " plans: " + (b["tactic"].get("player") or strat) + ".", 5.0)
+    b["log"].append((0.0, "Plan: " + tactic_line(b)))
+
+def mark_caps():
+    return (160, 240, 120) if settings["graphics"] == "LOW" else (480, 800, 420)
+
+def add_blood(b, u, size, chance):
+    if random.random() > chance:
+        return
+    m = b["marks"]["blood"]
+    m.append([u.x + random.uniform(-4, 4), u.y + random.uniform(-4, 4), size, b["t"]])
+    cap = mark_caps()[1]
+    if len(m) > cap:
+        del m[:40]
+
+def add_drop(b, u):
+    if u.support:
+        return
+    m = b["marks"]["drops"]
+    shield = u.kit["shield"][0] > 0 and u.kind in ("Infantry", "Spearmen")
+    m.append([u.x + random.uniform(-6, 6), u.y + random.uniform(-6, 6), u.kind,
+              random.uniform(0, 3.14), shield, u.side, b["t"]])
+    cap = mark_caps()[2]
+    if len(m) > cap:
+        del m[:20]
+
+def add_prints(b, dt):
+    if settings["graphics"] == "LOW":
+        return
+    b["print_t"] += dt
+    if b["print_t"] < 0.5:
+        return
+    b["print_t"] = 0.0
+    b["print_c"] = (b["print_c"] + 1) % 3
+    m = b["marks"]["prints"]
+    c = b["print_c"]
+    for i, u in enumerate(b["units"]):
+        if i % 3 == c and u.alive and not u.support and u.state != "rout":
+            m.append([u.x, u.y, u.face, b["t"]])
+    cap = mark_caps()[0]
+    if len(m) > cap:
+        del m[:len(m) - cap]
+
+def make_civilians():
+    n = int(clamp((civilians() + 1) // 2, 0, 14))
+    civs = []
+    for i in range(n):
+        civs.append({"x": random.uniform(60, 190), "y": random.uniform(130, WORLD_H - 130),
+                     "ph": random.uniform(0, 6.28), "role": random.choice(["water", "litter", "ammo"])})
+    return civs
+
+def move_to(u, tx, ty, speed, dt):
+    dx, dy = tx - u.x, ty - u.y
+    dist = math.hypot(dx, dy)
+    if dist < 0.5:
+        return
+    step = min(dist, speed * dt)
+    u.x += dx / dist * step
+    u.y += dy / dist * step
+    if abs(dx) > 0.5:
+        u.face = 1 if dx > 0 else -1
+
+def pick_target(u, foes):
+    h = u.hunt
+    if h is not None and h.alive and (h.x - u.x) ** 2 + (h.y - u.y) ** 2 < 260.0 ** 2:
+        return h
+    best, bd = None, 1e18
+    for f in foes:
+        d2 = (f.x - u.x) ** 2 + (f.y - u.y) ** 2
+        if u.kind == "Cavalry" and f.kind == "Archers":
+            d2 *= 0.35     # cavalry hunt archers first
+        elif u.kind == "Cavalry" and f.kind == "Spearmen":
+            d2 *= 2.4      # ...and avoid riding onto pikes
+        if d2 < bd:
+            best, bd = f, d2
+    return best
+
+def squad_center(sq):
+    us = [u for u in sq["units"] if u.alive and u.state != "rout"]
+    if not us:
+        return None, None
+    return sum(u.x for u in us) / len(us), sum(u.y for u in us) / len(us)
+
+def banner_of(b, side):
+    for bn in b["banners"]:
+        if bn["side"] == side:
+            return bn
+    return None
+
+def commander_fall(b, u):
+    global duck_timer
+    side = u.side
+    b["fallen"][side] = True
+    b["repl"][side] = 14.0
+    b["banners"].append({"x": u.x, "y": u.y, "side": side})
+    for sq in b["squads"][side].values():
+        cx, cy = squad_center(sq)
+        if cx is not None and math.hypot(cx - u.x, cy - u.y) < 360:
+            sq["shock"] = 2.0
+    if side == "player":
+        play_sound("heartbeat", 0.9)
+        play_sound("ring", 0.5)
+        duck_timer = 2.0
+        if not b.get("headless"):
+            notify("Your commander has fallen! The banner drops.", 4.0)
+    else:
+        notify("The enemy commander has fallen!", 4.0)
+
+def kill(u, b, killer=None):
+    u.alive = False
+    u.dead = True
+    if killer is not None:
+        killer.kills += 1
+    b["corpses"].append([u.x, u.y, u.side, u.kind, fade_for("corpse_fade")])
+    fx_fall(b, u)
+    if not mute_sim and settings["graphics"] != "LOW":
+        spawn_fx(b, u.x, u.y + 2, "dust", 4)
+    add_blood(b, u, 6.0, 1.0)
+    add_drop(b, u)
+    if u.support:
+        if u.kind == "Commander":
+            commander_fall(b, u)
+        return
+    b["dead"][u.side][u.kind] += u.weight
+    b["dead_units"][u.side] += 1
+    key = (u.kind, u.rank)
+    b["dead_r"][u.side][key] = b["dead_r"][u.side].get(key, 0) + u.weight
+
+def surface_for(target, parried):
+    if target.kit["shield"][0] > 0 and (parried or random.random() < 0.35):
+        return "wood"
+    a = target.kit["armor"]
+    if a[0] >= 6 or (a[0] >= 5 and a[1] == 2):
+        return "plate"
+    if a[0] >= 3:
+        return "mail"
+    return "flesh"
+
+F = {"block": True, "smart": True, "form": True, "cover": True, "wd": True}
+
+def arrow_block(u, a):
+    if not F["block"]:
+        return 0.0
+    # Shields stop most arrows while the bearer stands still; on the move they stop few.
+    # Soldiers sheltering right behind a stationary shield-bearer are covered too.
+    if u.shielded:
+        base = 0.55 + 0.07 * u.kit["shield"][0]
+        if u.moving:
+            base *= 0.4
+        else:
+            base += 0.2
+        if u.sq and u.sq["order"] == "SHIELD WALL":
+            base += 0.08
+        if (a.x - u.x) * u.face < -25:
+            base *= 0.2                                   # shot in the back
+        return min(0.93, base)
+    c = u.cover
+    if c is not None and c.alive and not c.moving and abs(c.x - u.x) < 40 and abs(c.y - u.y) < 32 \
+            and (c.x - u.x) * (1 if u.side == "player" else -1) > 0:
+        return 0.55
+    return 0.0
+
+def hit(target, dmg, attacker, b, ranged=False, charge=False):
+    if mods["god"] and target.side == "player":
+        return
+    if ranged and not target.support:
+        blk = arrow_block(target, attacker)
+        if blk > 0 and random.random() < blk:
+            b["blocked"] = b.get("blocked", 0) + 1
+            if not mute_sim and settings["graphics"] != "LOW" and random.random() < 0.4:
+                spawn_fx(b, target.x, target.y - 4, "spark", 1)
+            if random.random() < 0.5:
+                fx_block(b, target, attacker)
+            return
+    mult = 1.0
+    if attacker.kind == "Spearmen" and target.kind == "Cavalry":
+        mult = 1.8
+    if charge:
+        mult *= 1.6 * wx_charge(b)
+    # Armor-gap crit (Skill), reduced by the target's helmet.
+    crit = random.random() < (SKILL_CRIT[attacker.skill - 1] + attacker.crit_bonus) * (1.0 - target.crit_resist)
+    if crit:
+        mult *= 1.8
+    parried = False
+    if not ranged and random.random() < SKILL_PARRY[target.skill - 1] + target.parry_bonus + target.p_flow:
+        mult *= 0.3
+        parried = True
+        fx_parry(b, target, attacker)
+        if target.p_riposte and attacker.alive and not attacker.support \
+                and random.random() < target.p_riposte:           # Riposte / Masterstroke
+            attacker.hp -= target.dmg * target.p_rip_dmg * random.uniform(0.8, 1.2) * (1.0 - attacker.dr)
+            if attacker.hp <= 0:
+                kill(attacker, b, target)
+    mult *= (1.0 - target.dr * (1.0 - attacker.p_bind))
+    tc = b["grid"].get((int(target.x) // CELL, int(target.y) // CELL))
+    if tc is not None and tc[2] > 0.0:
+        mult *= 1.0 - tc[2] * (1.0 if ranged else 0.5)         # cover from houses, walls, towers, trees
+    if not ranged:
+        mult *= target.p_guard
+    if b["t"] < b["surprise"][attacker.side]:
+        mult *= 1.25
+    if ranged:
+        mult *= (1.0 - target.arrow_dr)
+    if target.sq and target.sq["order"] == "SHIELD WALL" and target.kind in ("Infantry", "Spearmen"):
+        mult *= 0.65
+    target.hp -= dmg * mult * random.uniform(0.8, 1.2)
+    target.hurt = 0.15
+    if not ranged and attacker.p_shove and random.random() < attacker.p_shove:
+        target.timer += 0.5 if attacker.skill < 10 else 0.9      # shove / stagger
+    add_blood(b, target, 2.0 + min(3.0, dmg * mult / 6.0), 0.5)
+    b["effects"].append([target.x, target.y, 0.0, 1 if crit else 0])
+    if not ranged and not parried:
+        fx_slash(b, target, attacker, crit)
+    if not mute_sim and settings["graphics"] != "LOW":
+        spawn_fx(b, target.x, target.y - 4, "spark", 2 if crit else 1)
+    b["first_blood"] = True
+    if len(b["sfx"]) < 40:
+        weapon = "arrow" if ranged else ("spear" if attacker.kind == "Spearmen" else "blade")
+        b["sfx"].append(weapon + "_" + surface_for(target, parried))
+    if target.hp <= 0 and target.alive:
+        kill(target, b, attacker)
+
+def shoot(u, tg, b):
+    sc = SKILL_SCATTER[u.skill - 1] * (0.85 if u.skill >= 6 else 1.0)
+    ex = tg.x + random.uniform(-sc, sc)
+    ey = tg.y + random.uniform(-sc, sc)
+    dx, dy = ex - u.x, ey - u.y
+    dist = math.hypot(dx, dy) or 1.0
+    b["arrows"].append({"x": u.x, "y": u.y, "vx": dx / dist, "vy": dy / dist,
+                        "left": dist, "dmg": u.dmg * (0.6 + 0.4 * u.stam / 100.0),
+                        "side": u.side, "src": u})
+    b["volley"] += 1
+    if len(b["sfx"]) < 40 and random.random() < 0.25:
+        b["sfx"].append("whoosh")
+    u.swing = 0.15
+    u.swing_dir = (dx / dist, dy / dist)
+
+def update_arrows(b, dt, active):
+    for a in b["arrows"][:]:
+        step = ARROW_SPEED * dt
+        a["x"] += a["vx"] * step
+        a["y"] += a["vy"] * step
+        a["left"] -= step
+        if a["left"] <= 0:
+            foes = active["enemy" if a["side"] == "player" else "player"]
+            best, bd = None, 144.0
+            for f in foes:
+                if not f.alive:
+                    continue
+                d2 = (f.x - a["x"]) ** 2 + (f.y - a["y"]) ** 2
+                if d2 < bd:
+                    best, bd = f, d2
+            if best:
+                hit(best, a["dmg"], a["src"], b, ranged=True)
+            b["arrows"].remove(a)
+
+# -------------------- ORDERS (VISIBLE COMMANDER) ------------
+
+def order_delay(b, sq):
+    # Discipline sets how long a squad takes to react after the signal.
+    disc = sq["disc"]
+    lo = int(clamp(math.floor(disc) - 1, 0, 9))
+    hi = min(9, lo + 1)
+    frac = disc - math.floor(disc)
+    delay = DISC_DELAY[lo] * (1.0 - frac) + DISC_DELAY[hi] * frac
+    side = sq["side"]
+    if b["fallen"][side] and not b["repl_done"][side]:
+        delay += 3.0                       # no commander: wait for an officer
+    else:
+        cmd = b["cmd"][side]["Commander"]
+        cx, cy = squad_center(sq)
+        if cmd.alive and cx is not None and math.hypot(cmd.x - cx, cmd.y - cy) > 450:
+            delay += 2.0                   # out of the commander's sight
+    return delay
+
+def update_orders(b, dt):
+    for side in ("player", "enemy"):
+        if b["fallen"][side] and not b["repl_done"][side]:
+            b["repl"][side] -= dt
+            if b["repl"][side] <= 0:
+                b["repl_done"][side] = True
+                if side == "player":
+                    notify("A replacement officer steps forward.", 3.0)
+        for sq in b["squads"][side].values():
+            sq["flash"] = max(0.0, sq["flash"] - dt)
+            sq["shock"] = max(0.0, sq["shock"] - dt)
+            p = sq["pending"]
+            if p:
+                p["left"] -= dt
+                if p["left"] <= 0:
+                    sq["order"] = p["order"]
+                    sq["order_t"] = b["t"]
+                    sq["pending"] = None
+                    sq["flash"] = 0.9
+                    if sq["order"] in ("HOLD", "SHIELD WALL"):
+                        form_hold(b, sq)
+                    else:
+                        for u in sq["units"]:
+                            u.hold = (u.x, u.y)
+                    play_sound("flap", 0.5)
+    for s in b["signals"][:]:
+        if b["t"] > s["t0"] + s["dur"] + 0.8:
+            b["signals"].remove(s)
+
+def update_formations(b, dt):
+    # Squads keep their shape: an anchor marches toward the enemy and soldiers hold
+    # their slots around it until a foe is close. Low discipline breaks ranks sooner.
+    t = b["t"]
+    if t < DEPLOY_TIME:
+        return
+    for side in ("player", "enemy"):
+        foe_side = "enemy" if side == "player" else "player"
+        foes = [u for u in b["units"] if u.side == foe_side and u.alive
+                and u.state != "rout" and not u.support]
+        if not foes:
+            continue
+        d = 1 if side == "player" else -1
+        for sq in b["squads"][side].values():
+            if not sq["form"] or sq["routed"]:
+                continue
+            alive = [u for u in sq["units"] if u.alive and u.state != "rout"]
+            if not alive:
+                continue
+            order = sq["order"]
+            if order not in ("ADVANCE", "CHARGE", "FLANK"):
+                continue
+            ax, ay = sq["ax"], sq["ay"]
+            lag = sum(math.hypot(u.x - (ax + u.off[0]), u.y - (ay + u.off[1]))
+                      for u in alive) / len(alive)
+            bd, best = 9e18, None
+            for f in foes:
+                dd = (f.x - ax) ** 2 + (f.y - ay) ** 2
+                if dd < bd:
+                    bd, best = dd, f
+            dist = math.sqrt(bd)
+            stop = 70.0 if sq["kind"] != "Archers" else UNIT_STATS["Archers"]["range"] * 0.8
+            v = sq["speed"] * (1.25 if order == "CHARGE" else 0.85)
+            if lag > 35:
+                v *= 0.3
+            if sq["kind"] == "Spearmen" and t < SPEAR_HOLD and order == "ADVANCE" and dist > 110:
+                gx = sq["ax0"] + d * 55
+                if (gx - ax) * d > 0:
+                    sq["ax"] = ax + d * min(abs(gx - ax), v * 0.7 * dt)
+                continue
+            if dist > stop:
+                vx, vy = (best.x - ax) / dist, 0.6 * (best.y - ay) / dist
+                n = math.hypot(vx, vy) or 1.0
+                sq["ax"] = clamp(ax + vx / n * v * dt, 10, WORLD_W - 10)
+                sq["ay"] = clamp(ay + vy / n * v * dt, 10, WORLD_H - 10)
+
+def check_squad_breaks(b):
+    for side in ("player", "enemy"):
+        for sq in b["squads"][side].values():
+            if sq["routed"] or sq["start"] < 2:
+                continue
+            alive = [u for u in sq["units"] if u.alive and u.state != "rout"]
+            dead_frac = 1.0 - len(alive) / float(sq["start"])
+            idx = int(clamp(round(sq["disc"]) - 1, 0, 9))
+            thr = DISC_BREAK[idx]
+            if thr is None or not alive:
+                continue
+            if b["fallen"][side] and not b["repl_done"][side]:
+                thr *= 0.8
+            top = max(u.rank for u in alive)
+            if top >= 8:
+                thr = min(1.0, thr * 1.3)      # a champion stops the rout
+            elif top >= 7:
+                thr = min(1.0, thr * 1.15)     # knights anchor morale
+            if dead_frac >= thr:
+                sq["routed"] = True
+                for u in alive:
+                    u.state = "rout"
+                if side == "player":
+                    notify(f"Your {sq['kind']} break and flee!", 3.5)
+
+# -------------------- SOLDIER AI ----------------------------
+
+def update_support(u, b, dt, foes, t):
+    d = 1 if u.side == "player" else -1
+    u.gesture = max(0.0, u.gesture - dt)
+    own = [v for v in b["units"] if v.alive and v.side == u.side
+           and not v.support and v.state != "rout"]
+    if own:
+        fx = sum(v.x for v in own) / len(own)
+        fy = sum(v.y for v in own) / len(own)
+    else:
+        fx, fy = u.x, u.y
+    near, nd = None, 1e18
+    for f in foes:
+        d2 = (f.x - u.x) ** 2 + (f.y - u.y) ** 2
+        if d2 < nd:
+            near, nd = f, d2
+    if u.kind == "Commander":
+        if near is not None and nd < 70 * 70:
+            dist = math.sqrt(nd) or 1.0
+            if dist <= u.range + 5:
+                u.timer -= dt
+                if u.timer <= 0:
+                    u.timer = u.cd
+                    u.swing = 0.2
+                    u.swing_dir = ((near.x - u.x) / dist, (near.y - u.y) / dist)
+                    hit(near, u.dmg, u, b)
+            move_to(u, u.x - (near.x - u.x) / dist * 40, u.y - (near.y - u.y) / dist * 40,
+                    u.speed * 1.2, dt)
+        else:
+            move_to(u, fx - d * 150, clamp(fy, 90, WORLD_H - 90), u.speed * 0.6, dt)
+    else:
+        lead = b["cmd"][u.side]["Commander"]
+        if lead.alive:
+            off = -22 if u.kind == "Bearer" else 22
+            move_to(u, lead.x - d * 6, lead.y + off, u.speed, dt)
+        else:
+            move_to(u, u.x - d * 60, u.y, u.speed, dt)
+    u.swing = max(0.0, u.swing - dt)
+    u.hurt = max(0.0, u.hurt - dt)
+
+def find_cover(b, u, d):
+    # The nearest shield-bearer standing a little ahead of this unit.
+    if b.get("sh_t", -9.0) < b["t"] - 0.4:
+        b["sh_t"] = b["t"]
+        b["sh"] = {"player": [], "enemy": []}
+        for v in b["units"]:
+            if v.alive and v.shielded and v.state != "rout":
+                b["sh"][v.side].append(v)
+        cn = {}
+        for v in b["units"]:
+            c0 = v.cover
+            if c0 is not None and v.alive and c0.alive:
+                cn[id(c0)] = cn.get(id(c0), 0) + 1
+        b["cov_n"] = cn
+    best, bd = None, 95.0 * 95.0
+    for v in b["sh"][u.side]:
+        fx = (v.x - u.x) * d
+        if fx < 4 or fx > 80:
+            continue
+        if b["cov_n"].get(id(v), 0) >= 2 and v is not u.cover:
+            continue                                  # a shield only shelters two
+        dd = fx * fx + (v.y - u.y) ** 2 * 0.6
+        if v.moving:
+            dd *= 1.6
+        if dd < bd:
+            best, bd = v, dd
+    return best
+
+def hold_position(u, b, d, spd, dt):
+    # Holding troops without shields tuck in behind the nearest shield-bearer; the rest keep their slot.
+    if not u.shielded and u.kind != "Cavalry" and F["cover"]:
+        u.cover_t -= dt
+        if u.cover_t <= 0:
+            u.cover_t = 0.5 + random.random() * 0.3
+            u.cover = find_cover(b, u, d)
+        c = u.cover
+        if c is not None and c.alive and c.state != "rout":
+            sx = c.x - d * 15.0
+            sy = c.y + ((int(u.home[1]) % 5) - 2) * 5.0
+            if math.hypot(sx - u.x, sy - u.y) > 4:
+                move_to(u, sx, sy, spd * 0.7, dt)
+            return
+        u.cover = None
+    if u.hold is None:
+        u.hold = (u.x, u.y)
+    if math.hypot(u.x - u.hold[0], u.y - u.hold[1]) > 6:
+        move_to(u, u.hold[0], u.hold[1], spd * 0.6, dt)
+
+def form_hold(b, sq):
+    # A squad told to HOLD forms up: shield-bearers in a front line (tight for SHIELD WALL),
+    # spears and others in ranks behind them, archers stand behind the line, horsemen guard the ends.
+    side = sq["side"]
+    d = 1 if side == "player" else -1
+    us = [u for u in sq["units"] if u.alive and u.state != "rout"]
+    if not us:
+        return
+    if not F["form"]:
+        for u in us:
+            u.hold = (u.x, u.y)
+        return
+    n = len(us)
+    cx = sum(u.x for u in us) / n
+    cy = sum(u.y for u in us) / n
+    kind = sq["kind"]
+    if kind in ("Infantry", "Spearmen"):
+        tight = 10.0 if sq["order"] == "SHIELD WALL" else 14.0
+        us.sort(key=lambda u: (-u.kit["shield"][0], u.home[1]))
+        per = max(4, int(380 // tight))              # wide lines, many ranks: no clumps
+        rows = (n + per - 1) // per
+        per = (n + rows - 1) // rows
+        for i, u in enumerate(us):
+            r, c = divmod(i, per)
+            u.hold = (clamp(cx - d * r * tight * 0.95, 20, WORLD_W - 20),
+                      clamp(cy + (c - (per - 1) / 2.0) * tight, 30, WORLD_H - 30))
+        return
+    front = [u for u in b["units"] if u.side == side and u.alive and u.state != "rout"
+             and not u.support and u.kind in ("Infantry", "Spearmen")]
+    if not front:
+        for u in us:
+            u.hold = (u.x, u.y)
+        return
+    lx = sum(u.x for u in front) / len(front)
+    y0 = min(u.y for u in front)
+    y1 = max(u.y for u in front)
+    us.sort(key=lambda u: u.home[1])
+    if kind == "Archers":
+        span = max(y1 - y0, 15.0 * 12)
+        yc = (y0 + y1) / 2.0
+        for i, u in enumerate(us):
+            row, col = divmod(i, 12)
+            m = min(12, n - row * 12)
+            u.hold = (clamp(lx - d * (34 + row * 16), 20, WORLD_W - 20),
+                      clamp(yc + ((col + 0.5) / m - 0.5) * span, 30, WORLD_H - 30))
+    else:
+        for i, u in enumerate(us):
+            u.hold = (clamp(lx - d * (30 + (i // 2) * 14), 20, WORLD_W - 20),
+                      clamp((y0 - 35) if i % 2 == 0 else (y1 + 35), 30, WORLD_H - 30))
+
+def soldier_ai(u, b, dt, foes, t):
+    d = 1 if u.side == "player" else -1
+    sq = u.sq
+    order = sq["order"] if sq else "ADVANCE"
+    cut = DISC_STAMINA[u.disc - 1]
+    tired = 0.6 + 0.4 * (u.stam / 100.0)
+    spd = u.speed * tired * (1.3 if order == "CHARGE" else 1.0)
+    cl = b["grid"].get((int(u.x) // CELL, int(u.y) // CELL))
+    rb = 1.0
+    if cl is not None:
+        spd *= cl[1] if u.kind == "Cavalry" else cl[0]
+        rb = cl[3]
+    spd *= wx_speed(b, u)
+    rb *= wx_range(b)
+    if u.side == "player":
+        rb *= b.get("rng_p", 1.0)
+    if u.reserve_until > t:
+        move_to(u, u.home[0], u.home[1], spd, dt)
+        return
+    u.timer -= dt
+    u.retarget -= dt
+    if order == "RETREAT":
+        move_to(u, 30 if u.side == "player" else WORLD_W - 30, u.y, spd * 0.9, dt)
+        return
+    if u.target is None or not u.target.alive or u.target.state == "rout" \
+            or u.retarget <= 0:
+        u.target = pick_target(u, foes)
+        u.retarget = 0.5 + random.random() * 0.4
+    tg = u.target
+    if tg is None:
+        return
+    if u.protect and b["fallen"][u.side]:
+        bn = banner_of(b, u.side)
+        if bn and math.hypot(tg.x - bn["x"], tg.y - bn["y"]) > 170:
+            move_to(u, bn["x"], bn["y"], spd, dt)      # knights guard the banner
+            return
+    dx, dy = tg.x - u.x, tg.y - u.y
+    dist = math.hypot(dx, dy) or 0.01
+    held = order in ("HOLD", "SHIELD WALL")
+    if u.kind == "Cavalry":
+        if held and dist < 170:
+            held = False                    # horse never sit still with a foe this close
+        if u.hp < 0.28 * u.maxhp and dist < 110 and order != "CHARGE":
+            u.flee_t = 2.5
+        if getattr(u, "flee_t", 0.0) > 0:
+            u.flee_t -= dt
+            move_to(u, u.x - d * 60, u.y + (40 if u.y < WORLD_H / 2 else -40), spd * 1.1, dt)
+            return
+    if sq and sq["form"] and not sq["routed"] and not held:
+        free = 60.0 + (10 - u.disc) * 8.0
+        if u.kind == "Archers":
+            free = u.range
+        if dist > free:
+            sx, sy = sq["ax"] + u.off[0], sq["ay"] + u.off[1]
+            off = math.hypot(sx - u.x, sy - u.y)
+            if off > 3:
+                move_to(u, sx, sy, spd * (1.15 if off > 25 else 0.9), dt)
+            u.face = 1 if (sx - u.x if off > 3 else d) >= 0 else -1
+            return
+    if u.kind == "Archers":
+        if dist <= u.range * rb and u.timer <= 0:
+            shoot(u, tg, b)
+            u.timer = u.cd
+            u.stam -= 1.0 * (1 - cut)
+        if held:
+            hold_position(u, b, d, spd, dt)
+        elif order != "CHARGE" and dist < 90:
+            move_to(u, u.x - dx / dist * 40, u.y - dy / dist * 40, spd * 0.9, dt)
+        elif dist > u.range * 0.95:
+            move_to(u, tg.x, tg.y, spd, dt)
+        u.face = 1 if dx > 0 else -1
+        return
+    reach = u.range + 5
+    if dist <= reach:
+        if u.timer <= 0:
+            u.timer = u.cd
+            u.swing = 0.2
+            u.swing_dir = (dx / dist, dy / dist)
+            u.stam -= 2.5 * (1 - cut) * (1.25 - 0.03 * u.skill)
+            if random.random() < clamp(0.80 + 0.05 * (u.skill - tg.skill)
+                                        + (u.p_feint if u.skill > tg.skill else 0.0), 0.3, 0.97):
+                hit(tg, u.dmg * (0.6 + 0.4 * u.stam / 100.0), u, b, False, u.charge)
+            u.charge = False
+        return
+    if held:
+        hold_position(u, b, d, spd, dt)
+        return
+    if u.kind == "Spearmen" and t < SPEAR_HOLD and order == "ADVANCE" and dist > 110:
+        # Spearmen hold a defensive line until the enemy is close.
+        move_to(u, u.home[0] + d * 55, u.home[1], spd * 0.7, dt)
+        return
+    vx, vy = dx / dist, dy / dist
+    wide = (u.kind == "Cavalry" and dist > 240) or (order == "FLANK" and dist > 150)
+    if wide and abs(u.flank - u.y) > 40:
+        vy += 0.9 if u.flank > u.y else -0.9      # swing wide around the flank
+        n = math.hypot(vx, vy)
+        vx, vy = vx / n, vy / n
+    gt = b["env"].get("gates")
+    if gt:
+        vx, vy = gate_steer(u, vx, vy, gt)
+    u.x += vx * spd * dt
+    u.y += vy * spd * dt
+    u.face = 1 if vx >= 0 else -1
+
+def update_soldier(u, b, dt, foes, t):
+    u.swing = max(0.0, u.swing - dt)
+    u.hurt = max(0.0, u.hurt - dt)
+    d = 1 if u.side == "player" else -1
+    if u.state == "rout":
+        u.x -= d * u.speed * 1.4 * dt
+        u.face = -d
+        if u.x < -40 or u.x > WORLD_W + 40:
+            u.alive = False
+            u.fled = True
+        return
+    if t < DEPLOY_TIME:
+        move_to(u, u.home[0], u.home[1], u.speed * 2.4, dt)
+        return
+    if b["over"]:
+        return
+    if u.support:
+        update_support(u, b, dt, foes, t)
+        return
+    ox, oy = u.x, u.y
+    soldier_ai(u, b, dt, foes, t)
+    cut = DISC_STAMINA[u.disc - 1]
+    u.moving = math.hypot(u.x - ox, u.y - oy) > 0.05
+    if u.moving:
+        u.stam -= 1.4 * (1 - cut) * dt          # marching tires you out
+    else:
+        u.stam += (3.0 + (2.0 * b.get("support", 0.0) if u.side == "player" else 0.8)) * dt
+    u.stam = clamp(u.stam, 5.0, 100.0)
+
+def separate_units(units, t):
+    grid = {}
+    gget = grid.get
+    live = [u for u in units if u.alive]
+    for u in live:
+        grid.setdefault((int(u.x // 20), int(u.y // 20)), []).append(u)
+    for u in live:
+        if u.state == "rout":
+            continue
+        cx, cy = int(u.x // 20), int(u.y // 20)
+        for gx in (cx - 1, cx, cx + 1):
+            for gy in (cy - 1, cy, cy + 1):
+                for o in gget((gx, gy), ()):
+                    if o is u:
+                        continue
+                    dx, dy = u.x - o.x, u.y - o.y
+                    d2 = dx * dx + dy * dy
+                    if 0 < d2 < 100:
+                        dist = math.sqrt(d2)
+                        push = (10 - dist) * 0.25
+                        u.x += dx / dist * push
+                        u.y += dy / dist * push
+                    elif d2 == 0:
+                        u.x += random.uniform(-1, 1)
+                        u.y += random.uniform(-1, 1)
+        if t < DEPLOY_TIME:
+            u.x = max(-300, min(WORLD_W + 300, u.x))
+        else:
+            u.x = max(4, min(WORLD_W - 4, u.x))
+        u.y = clamp(u.y, 6, WORLD_H - 6)
+
+def active_hp(b, side):
+    return sum(u.hp for u in b["units"] if u.alive and u.side == side
+               and not u.support and u.state != "rout")
+
+def troops_left(b, side):
+    n = sum(u.weight for u in b["units"] if u.alive and not u.fled
+            and not u.support and u.side == side)
+    return min(n, sum(b["start"][side].values()))
+
+def check_battle_end(b):
+    if b["over"] or b["t"] < DEPLOY_TIME:
+        return
+    pc = sum(1 for u in b["units"] if u.alive and not u.support
+             and u.side == "player" and u.state != "rout")
+    ec = sum(1 for u in b["units"] if u.alive and not u.support
+             and u.side == "enemy" and u.state != "rout")
+    p_frac = pc / float(b["n_units"]["player"])
+    e_frac = ec / float(b["n_units"]["enemy"])
+    outcome = None
+    if pc == 0 or p_frac <= b["p_thresh"]:
+        outcome = "RETREAT" if ((b["strategy"] == "RETREAT" or b["withdraw"]) and pc > 0) else "DEFEAT"
+    elif mods["win"]:
+        outcome = "VICTORY"
+    elif ec == 0 or e_frac <= 0.2:
+        outcome = "VICTORY"
+    elif b["t"] > 240:
+        outcome = "VICTORY" if active_hp(b, "player") >= active_hp(b, "enemy") else "DEFEAT"
+    if outcome is None:
+        return
+    b["over"] = True
+    b["outcome"] = outcome
+    b["end_timer"] = 3.0
+    loser = "enemy" if outcome == "VICTORY" else "player"
+    for u in b["units"]:
+        if u.alive and u.side == loser:
+            u.state = "rout"
+    if not b.get("headless"):
+        play_sound("victory" if outcome == "VICTORY" else "defeat", 0.8)
+    notify({"VICTORY": "The enemy army is broken!", "DEFEAT": "Your army is routed!",
+            "RETREAT": "Your army withdraws from the field."}[outcome], 4.0)
+
+def battle_phase(b):
+    if b["over"]:
+        return "RESOLUTION"
+    if b["t"] < DEPLOY_TIME:
+        return "DEPLOYMENT"
+    if not b["first_blood"]:
+        return "ADVANCE"
+    worst = max(b["dead_units"]["player"] / float(b["n_units"]["player"]),
+                b["dead_units"]["enemy"] / float(b["n_units"]["enemy"]))
+    return "BATTLE DEVELOPMENTS" if worst >= 0.3 else "ENGAGEMENT"
+
+FX_CAP = {"LOW": 40, "MED": 140, "HIGH": 260}
+
+def tile_terrain(x, y):
+    try:
+        return territories[y][x].get("terrain", "plains")
+    except Exception:
+        return "plains"
+
+def make_env(terrain):
+    rnd = random.Random(hash((terrain, random.random())))
+    n_tree = {"forest": 54, "hills": 14, "marsh": 12, "plains": 24}.get(terrain, 24)
+    n_rock = {"hills": 30, "forest": 10, "marsh": 6, "plains": 12}.get(terrain, 12)
+    env = {"terrain": terrain, "trees": [], "rocks": [], "bushes": [], "tufts": [], "ponds": []}
+    for _ in range(n_tree):
+        env["trees"].append((rnd.randint(20, WORLD_W - 20), rnd.randint(20, WORLD_H - 20),
+                             rnd.randint(8, 15), rnd.random()))
+    for _ in range(n_rock):
+        env["rocks"].append((rnd.randint(20, WORLD_W - 20), rnd.randint(20, WORLD_H - 20),
+                             rnd.randint(4, 9)))
+    for _ in range(22):
+        env["bushes"].append((rnd.randint(20, WORLD_W - 20), rnd.randint(20, WORLD_H - 20),
+                              rnd.randint(4, 7)))
+    for _ in range(70):
+        env["tufts"].append((rnd.randint(10, WORLD_W - 10), rnd.randint(10, WORLD_H - 10)))
+    if terrain == "marsh":
+        for _ in range(7):
+            env["ponds"].append((rnd.randint(60, WORLD_W - 60), rnd.randint(60, WORLD_H - 60),
+                                 rnd.randint(18, 40)))
+    return env
+
+def spawn_fx(b, x, y, kind, n=1, vx=0.0, vy=0.0):
+    fx = b["fx"]
+    cap = FX_CAP.get(settings["graphics"], 140)
+    for _ in range(n):
+        if len(fx) >= cap:
+            del fx[:20]
+        ang = random.uniform(0, 6.28)
+        sp = random.uniform(4, 22) if kind == "dust" else random.uniform(20, 70)
+        life = random.uniform(0.6, 1.2) if kind == "dust" else random.uniform(0.15, 0.35)
+        fx.append([x + random.uniform(-3, 3), y + random.uniform(-2, 4),
+                   math.cos(ang) * sp * 0.5 + vx, math.sin(ang) * sp * 0.3 + vy - 6,
+                   0.0, life, kind, random.uniform(2.0, 4.5)])
+
+def update_fx(b, dt):
+    fx = b["fx"]
+    for p in fx:
+        p[0] += p[2] * dt
+        p[1] += p[3] * dt
+        p[4] += dt
+    if fx and fx[0][4] > fx[0][5]:
+        b["fx"] = [p for p in fx if p[4] < p[5]]
+    elif len(fx) > 8:
+        b["fx"] = [p for p in fx if p[4] < p[5]]
+
+def emit_dust(b, dt):
+    # Cavalry and charging troops kick up dust; marching columns raise a little on HIGH.
+    if settings["graphics"] == "LOW" or b.get("headless") or mute_sim:
+        return
+    b["dust_t"] = b.get("dust_t", 0.0) + dt
+    if b["dust_t"] < 0.14:
+        return
+    b["dust_t"] = 0.0
+    hi = settings["graphics"] == "HIGH"
+    k = 0
+    for u in b["units"]:
+        if not u.alive or u.support and u.kind != "Commander":
+            continue
+        lx = getattr(u, "lx", None)
+        moved = lx is not None and (abs(u.x - lx[0]) + abs(u.y - lx[1])) > 3.0
+        u.lx = (u.x, u.y)
+        if not moved:
+            continue
+        if u.kind == "Cavalry" or getattr(u, "charge", False):
+            spawn_fx(b, u.x, u.y + 4, "dust", 1, -u.face * 8)
+            k += 1
+        elif hi and random.random() < 0.15:
+            spawn_fx(b, u.x, u.y + 5, "dust", 1)
+            k += 1
+        if k > 14:
+            break
+
+def battle_step(b, dt):
+    update_fx(b, dt)
+    emit_dust(b, dt)
+    update_weather(b, dt)
+    update_settle_heal(b, dt)
+    update_backup(b, dt)
+    check_backup(b, dt)
+    b["t"] += dt
+    t = b["t"]
+    units = b["units"]
+    active = {"player": [], "enemy": []}
+    for u in units:
+        if u.alive and u.state != "rout":
+            active[u.side].append(u)
+    for u in units:
+        if u.alive:
+            update_soldier(u, b, dt, active["enemy" if u.side == "player" else "player"], t)
+    update_arrows(b, dt, active)
+    separate_units(units, t)
+    update_orders(b, dt)
+    update_commanders(b, dt)
+    update_formations(b, dt)
+    add_prints(b, dt)
+    if t >= DEPLOY_TIME:
+        check_squad_breaks(b)
+    for e in b["effects"][:]:
+        e[2] += dt
+        if e[2] > 0.35:
+            b["effects"].remove(e)
+    for c in b["corpses"]:
+        c[4] -= dt
+    if int(b["t"] * 4) % 40 == 0 and b["corpses"] and b["corpses"][0][4] <= 0:
+        b["corpses"] = [c for c in b["corpses"] if c[4] > 0]
+    if int(b["t"] * 2) % 20 == 0 and not b.get("pruned") == int(b["t"] * 2):
+        b["pruned"] = int(b["t"] * 2)
+        tt = b["t"]
+        mk = b["marks"]
+        fb, fp, fd = fade_for("blood_fade"), fade_for("print_fade"), fade_for("drop_fade")
+        mk["blood"] = [m for m in mk["blood"] if tt - m[3] < fb]
+        mk["prints"] = [m for m in mk["prints"] if tt - m[3] < fp]
+        mk["drops"] = [m for m in mk["drops"] if tt - m[6] < fd]
+        b["corpses"] = [c for c in b["corpses"] if c[4] > 0]
+    b["volley_t"] += dt
+    if b["volley_t"] >= 0.6:
+        if b["volley"] >= 5:
+            play_sound("volley", 0.5 + 0.5 * (1.0 - zoom_loudness()))   # louder when zoomed out
+        b["volley"] = 0
+        b["volley_t"] = 0.0
+    check_battle_end(b)
+    if b["over"]:
+        b["end_timer"] -= dt
+
+def run_battle_fast(b):
+    # Used by the SKIP button: simulate the rest of the battle instantly and silently.
+    global mute_sim
+    mute_sim = True
+    guard = 0
+    while not (b["over"] and b["end_timer"] <= 0) and guard < 12000:
+        battle_step(b, SIM_DT)
+        guard += 1
+    mute_sim = False
+    del b["sfx"][:]
+
+def update_battle(dt):
+    global battle_acc, duck_timer
+    b = battle
+    if b is None or b["result"] is not None or battle_paused:
+        return
+    duck_timer = max(0.0, duck_timer - dt)
+    battle_acc += dt * battle_speed
+    steps = 0
+    while battle_acc >= SIM_DT and steps < 10:
+        battle_step(b, SIM_DT)
+        battle_acc -= SIM_DT
+        steps += 1
+    if steps >= 10:
+        battle_acc = 0.0
+    flush_sfx(b)
+    if b["over"] and b["end_timer"] <= 0:
+        finalize_battle(b)
+
+def finalize_battle(b):
+    global battle_report, ROSTER_READY
+    if b["result"] is not None:
+        return
+    if b.get("scn"):
+        finalize_scenario(b)
+        return
+    x, y = b["target"]
+    tile = territories[y][x]
+    outcome = b["outcome"]
+    victory = outcome == "VICTORY"
+    friendly_dead, rewards, gear = {k: 0 for k in army}, [], []
+    S = b.get("support", 0.0)
+    saved, dead_ids, wounded, best = {}, [], 0, None
+    ROSTER_READY = False
+    for u in b["units"]:
+        if u.side != "player" or u.support:
+            continue
+        if u.kills and (best is None or u.kills > best.kills):
+            best = u
+        for sid in u.sids:
+            s = by_id(sid)
+            if s is None:
+                continue
+            s["battles"] += 1
+            s["kills"] += u.kills // max(1, len(u.sids))
+            if u.dead:
+                if random.random() < 0.12 + 0.30 * S:
+                    s["inj"] = min(100.0, 80.0 + random.random() * 15)
+                    saved[(u.kind, u.rank)] = saved.get((u.kind, u.rank), 0) + 1
+                    wounded += 1
+                else:
+                    dead_ids.append(sid)
+            else:
+                loss = 1.0 - clamp(u.hp / max(1.0, u.maxhp), 0.0, 1.0)
+                s["inj"] = min(100.0, s["inj"] + loss * 75.0 * random.uniform(0.6, 1.2))
+    grant_battle_xp(b, victory, rewards)
+    gone = set(dead_ids)
+    roster[:] = [s for s in roster if s["id"] not in gone]
+    for (kind, rank), n in b["dead_r"]["player"].items():
+        n_eff = max(0, n - saved.get((kind, rank), 0))
+        friendly_dead[kind] += remove_soldiers(kind, rank, n_eff)
+    # Survivors can earn promotions; Ranks 6-8 can only be won in battle.
+    promo = {}
+    for u in b["units"]:
+        if u.side != "player" or u.support or u.dead or u.rank >= 8:
+            continue
+        p = PROMO_BASE[u.rank] * (1.0 + 0.6 * u.kills) * (1.0 if victory else 0.4)
+        if random.random() < min(p, 0.6):
+            n = min(u.weight, ranks[u.kind][u.rank])
+            if n > 0:
+                ranks[u.kind][u.rank] -= n
+                ranks[u.kind][u.rank + 1] += n
+                promo[(u.kind, u.rank + 1)] = promo.get((u.kind, u.rank + 1), 0) + n
+    ROSTER_READY = True
+    sync_army()
+    owned = list(inventory.keys())
+    loot_m = b.get("loot", 1.0)
+    if victory and b.get("relief"):
+        tile["raid"] = 0.0
+        tile["invade"] = False
+        g = int(40 * loot_m + tile["raid_strength"] * 2)
+        resources["Gold"] += g
+        rewards.insert(0, f"Blockade of {tile['name']} broken: +{g} gold from the raiders' camp")
+        n_dmg, lo, hi = random.randint(0, 1), 5, 20
+    elif victory:
+        tile["owner"] = 1
+        tile["faction"] = "Realm"
+        tile["raid"] = 0.0
+        supplies_text = seed_supplies(tile)
+        tile["gold"] = int(tile["gold"] * 1.5 * loot_m)
+        resources["Gold"] += tile["gold"]
+        resources["Food"] += tile["food"]
+        resources["Wood"] += 20
+        resources["Stone"] += 10
+        resources["Iron Ore"] += 5
+        rewards.insert(0, f"Captured {tile['name']}: +{tile['gold']} gold, "
+                          f"+{tile['food']} food, +20 wood, +10 stone, +5 iron ore")
+        rewards.insert(1, supplies_text)
+        tile["name"] = random.choice(["Westmarch", "Eastwatch", "Greenfields", "Highlands"])
+        tile["gold"] = max(10, int(tile["gold"] / max(1.0, 1.5 * loot_m)))
+        n_dmg, lo, hi = random.randint(0, 2), 5, 25
+    if victory:
+        if used_capacity() < rack_capacity and random.random() < 0.65:
+            loot = [n for n in ITEMS if ITEMS[n][1] <= max(1, tech_tier)]
+            if loot:
+                name = random.choice(loot)
+                add_item(name, 1, random.randint(35, 85), "Captured")
+                rewards.append("Captured equipment: " + name)
+    elif outcome == "RETREAT":
+        n_dmg, lo, hi = random.randint(0, 1), 5, 15
+    else:
+        n_dmg, lo, hi = random.randint(1, 3), 10, 35
+    for (kind, r), n in sorted(promo.items()):
+        rewards.append(f"{n} {kind} promoted to {RANK_SHORT[r]} (Rank {r})")
+    award_commander_xp(b, victory, rewards)
+    if b["fallen"]["player"]:
+        knights = any(u.alive and u.protect and u.side == "player" for u in b["units"])
+        rewards.append("Your commander fell, but knights saved the banner."
+                       if (victory and knights) else "Your commander fell in battle.")
+    if b["fallen"]["enemy"]:
+        rewards.append("You slew the enemy commander.")
+    hurt_n = sum(1 for s in roster if s["inj"] >= 30)
+    if hurt_n:
+        rewards.append(f"{hurt_n} soldiers are wounded and need time to heal.")
+    if wounded:
+        rewards.append(f"{wounded} soldiers were pulled from the field alive.")
+    if best is not None:
+        rewards.append(f"Best fighter: {best.name} ({best.kills} kills).")
+    for name in random.sample(owned, min(len(owned), n_dmg)):
+        line = damage_inventory_item(name, random.randint(lo, hi))
+        if line:
+            gear.append(line)
+    if outcome == "DEFEAT":
+        gear += damage_buildings(random.randint(1, 2), 10, 25)
+    b["result"] = {
+        "outcome": outcome, "name": b["name"],
+        "friendly_dead": friendly_dead, "enemy_dead": dict(b["dead"]["enemy"]),
+        "survivors": dict(army), "rewards": rewards, "gear": gear,
+        "time": b["t"]
+    }
+    battle_report = b["result"]
+
+# -------------------- BATTLE CAMERA -------------------------
+
+def reset_camera():
+    cam["x"] = WORLD_W / 2.0
+    cam["y"] = WORLD_H / 2.0
+    cam["zoom"] = min(FIELD.w / float(WORLD_W), FIELD.h / float(WORLD_H))
+
+def zoom_camera(factor):
+    cam["zoom"] = clamp(cam["zoom"] * factor, 0.5, 3.0)
+
+def pan_camera(dx, dy):
+    cam["x"] = clamp(cam["x"] + dx, 0, WORLD_W)
+    cam["y"] = clamp(cam["y"] + dy, 0, WORLD_H)
+
+def w2s(wx, wy):
+    z = cam["zoom"]
+    return (FIELD.centerx + (wx - cam["x"]) * z,
+            FIELD.centery + (wy - cam["y"]) * z)
+
+# -------------------- COMMANDER AI --------------------------
+# The commander alone chooses the battle plan and gives every order.
+# Tactics rating T (1-10): a better commander thinks faster, knows more
+# orders, makes fewer random mistakes and scouts the enemy more accurately.
+
+STRAT_MOD = {
+    "SHIELD WALL": {"hp": {"Infantry": 0.2, "Spearmen": 0.2}},
+    "SPEAR HEDGE": {"dmg": {"Spearmen": 0.25}, "hp": {"Spearmen": 0.1}},
+    "FLANKING": {"dmg": {"Cavalry": 0.3}},
+    "ARCHER LINE": {"dmg": {"Archers": 0.25}},
+    "RESERVE": {}, "RETREAT": {}
+}
+
+def player_tactics():
+    return int(clamp(commander["level"], 1, 10))
+
+def enemy_tactics(strength):
+    return int(clamp(strength // 6, 1, 8))
+
+def tactics_of(b, side):
+    # Tactics rating in force right now (0 while no officer is in command).
+    t = b["tac"][side]
+    if b["fallen"][side]:
+        if not b["repl_done"][side]:
+            return 0
+        t = max(1, t - 3)
+    return t
+
+def tactics_label(t):
+    return ["Raw", "Novice", "Novice", "Capable", "Capable", "Skilled", "Skilled",
+            "Veteran", "Veteran", "Master", "Legendary"][int(clamp(t, 0, 10))]
+
+def choose_strategy(T, shares, ratio):
+    # Pre-battle plan. Scouting is noisy; a better commander reads the field better.
+    err = max(0.05, 0.35 - 0.03 * T)
+    est = clamp(ratio * random.gauss(1.0, err), 0.05, 5.0)
+    scores = {}
+    for name, mod in STRAT_MOD.items():
+        gain = 0.0
+        for k, v in mod.get("hp", {}).items():
+            gain += v * shares.get(k, 0.0) * 0.8
+        for k, v in mod.get("dmg", {}).items():
+            gain += v * shares.get(k, 0.0) * 1.2
+        scores[name] = gain
+    scores["RESERVE"] = 0.04 + (0.05 if est > 1.2 else 0.0)
+    scores["RETREAT"] = 0.25 if (est < 0.3 and T >= 5) else -1.0
+    noise = max(0.01, 0.12 - 0.01 * T)
+    for k in scores:
+        scores[k] += random.gauss(0.0, noise)
+    if T < 3:
+        scores["RETREAT"] = -1.0
+    return max(scores, key=scores.get)
+
+def apply_strategy_mods(strat, T, hp_m, dmg_m):
+    s = 0.5 + 0.08 * T
+    mod = STRAT_MOD.get(strat, {})
+    for k, v in mod.get("hp", {}).items():
+        hp_m[k] *= 1.0 + v * s
+    for k, v in mod.get("dmg", {}).items():
+        dmg_m[k] *= 1.0 + v * s
+    if strat == "RETREAT":
+        for k in dmg_m:
+            dmg_m[k] *= 0.6
+
+def issue_order(b, side, who, order):
+    if b is None or b["over"] or b["result"] is not None:
+        return False
+    sqs = b["squads"][side]
+    targets = list(sqs.values()) if who == "ALL" else ([sqs[who]] if who in sqs else [])
+    targets = [s for s in targets if not s["routed"] and squad_center(s)[0] is not None
+               and s["order"] != order
+               and not (s["pending"] and s["pending"]["order"] == order)]
+    if not targets:
+        return False
+    cl = b["cmd"][side]
+    cmd = cl["Commander"]
+    if cmd.alive:
+        cmd.gesture = 0.8
+        ox, oy = cmd.x, cmd.y
+    else:
+        bn = banner_of(b, side)
+        ox, oy = (bn["x"], bn["y"]) if bn else (cmd.x, cmd.y)
+    if cl["Musician"].alive:
+        play_sound("m_" + order, 1.0 if side == "player" else 0.3)
+    for sq in targets:
+        sq["pending"] = {"order": order, "left": 0.5 + order_delay(b, sq)}
+        cx, cy = squad_center(sq)
+        b["signals"].append({"x0": ox, "y0": oy, "x1": cx, "y1": cy,
+                             "t0": b["t"] + 0.2, "dur": 0.6, "color": ORDER_COLORS[order]})
+    if side == "player":
+        who_txt = "all squads" if who == "ALL" else who
+        b["log"].append((b["t"], f"{order} -> {who_txt}" + (f" ({b['why_now']})" if b.get("why_now") else "")))
+        del b["log"][:-6]
+    return True
+
+REPERTOIRE_FALLBACK = {"SHIELD WALL": "HOLD", "FLANK": "ADVANCE", "RETREAT": "HOLD"}
+
+def repertoire(T):
+    rep = ["ADVANCE", "HOLD", "CHARGE"]
+    if T >= 3:
+        rep += ["SHIELD WALL", "RETREAT"]
+    if T >= 5:
+        rep += ["FLANK"]
+    return rep
+
+def nearest_foe_dist(sq, foes):
+    cx, cy = squad_center(sq)
+    if cx is None or not foes:
+        return 9999.0
+    best = 9e9
+    for f in foes:
+        d = (f.x - cx) ** 2 + (f.y - cy) ** 2
+        if d < best:
+            best = d
+    return math.sqrt(best)
+
+def read_battle(b, side, foes):
+    # What a thinking commander sees: who is in the enemy line and how well covered everybody is.
+    def w(us):
+        return sum(u.weight for u in us)
+    tot = max(1.0, w(foes))
+    mel = [u for u in foes if u.kind in ("Infantry", "Spearmen")]
+    mine = [u for u in b["units"] if u.side == side and u.alive and u.state != "rout" and not u.support]
+    mm = [u for u in mine if u.kind in ("Infantry", "Spearmen")]
+    foe_side = "enemy" if side == "player" else "player"
+    fsq = [s for s in b["squads"][foe_side].values()]
+    routed = sum(1 for s in fsq if s["routed"]) / float(max(1, len(fsq)))
+    scn = b.get("scn")
+    defending = side == "player" and (bool(b.get("relief")) or bool(
+        scn and (scn.get("kind") in ("blockade", "invasion", "ambush") or scn.get("mission") == "Relieve")))
+    return {"arch": w([u for u in foes if u.kind == "Archers"]) / tot,
+            "cav": w([u for u in foes if u.kind == "Cavalry"]) / tot,
+            "eshield": w([u for u in mel if u.shielded]) / max(1.0, w(mel)),
+            "mshield": w([u for u in mm if u.shielded]) / max(1.0, w(mm)),
+            "routed": routed, "defending": defending, "n_mine": len(mine)}
+
+def smart_order(b, side, sq, T, ratio, foes, foe_sqs, rd):
+    # Returns (order, forced, reason). Forced orders override the historical tactic.
+    kind = sq["kind"]
+    t = b["t"]
+    dist = nearest_foe_dist(sq, foes)
+    cav = foe_sqs.get("Cavalry")
+    # A broken enemy is chased down.
+    if T >= 3 and rd["routed"] >= 0.5 and kind != "Archers":
+        return "CHARGE", True, "pursuing the broken enemy"
+    # Horsemen coming: pikes hold, shields close up.
+    if cav and not cav["routed"] and rd["cav"] >= 0.15 and kind in ("Spearmen", "Infantry"):
+        cd = nearest_foe_dist(sq, [u for u in cav["units"] if u.alive])
+        if cd < 240:
+            if kind == "Infantry" and T >= 3 and rd["mshield"] > 0.4:
+                return "SHIELD WALL", True, "enemy horse close: shields up"
+            return "HOLD", True, "enemy horse close: pikes hold"
+    # Defending your own land: let them break on the line and the cover; do not stalemate for ever.
+    if rd["defending"] and T >= 2 and ratio >= 0.6 and t < 60 and kind in ("Infantry", "Spearmen") \
+            and dist > 120:
+        return "HOLD", False, "defending: hold the line"
+    # Heavy enemy archers: stand still behind shields and let horse hunt the bowmen, or close fast.
+    if rd["arch"] >= 0.3 and kind in ("Infantry", "Spearmen") and T >= 3:
+        mycav = b["squads"][side].get("Cavalry")
+        if mycav and not mycav["routed"] and T >= 4 and rd["mshield"] >= 0.4 and t < 45 and dist > 90:
+            return "SHIELD WALL", False, "arrows incoming: shields up while horse hunt the archers"
+        if dist > 90 and ratio >= 0.9:
+            return "CHARGE", False, "closing fast under the arrows"
+    if kind == "Cavalry" and rd["arch"] >= 0.25 and T >= 4 and t > 8:
+        return "CHARGE", False, "ride down the archers"
+    # Archers shoot from behind the shield line when there is one.
+    if kind == "Archers" and T >= 3 and rd["mshield"] >= 0.4 and dist < UNIT_STATS["Archers"]["range"] * 1.15:
+        return "HOLD", False, "bowmen shoot from behind the shields"
+    return None, False, None
+
+def desired_order(b, side, sq, T, ratio, foes, foe_sqs):
+    kind = sq["kind"]
+    t = b["t"]
+    alive = [u for u in sq["units"] if u.alive and u.state != "rout"]
+    if not alive:
+        return None
+    dist = nearest_foe_dist(sq, foes)
+    # Protect a squad that is close to breaking.
+    idx = int(clamp(round(sq["disc"]) - 1, 0, 9))
+    thr = DISC_BREAK[idx]
+    dead_frac = 1.0 - len(alive) / float(sq["start"])
+    if T >= 4 and thr is not None and sq["start"] >= 3 and dead_frac > thr * 0.75:
+        return "RETREAT"
+    if T >= 6 and sum(u.stam for u in alive) / len(alive) < 30 and dist > 120:
+        return "HOLD"                                  # rest tired troops
+    if kind == "Cavalry" and T >= 2:
+        cs = cavalry_safety(b, side, sq, foes, ratio, T)
+        if cs:
+            b["why_now"] = "horse must not stand in the enemy's reach"
+            return cs
+    o = tactic_order(b, side, sq, T, ratio, foes, foe_sqs) or style_order(b, side, sq, T, ratio, foes, foe_sqs)
+    rd = b.get("read", {}).get(side)
+    b["why_now"] = None
+    if rd and T >= 2 and F["smart"]:
+        so, forced, why = smart_order(b, side, sq, T, ratio, foes, foe_sqs, rd)
+        if so and (forced or not o):
+            b["why_now"] = why
+            return so
+    if o:
+        return o
+    if kind == "Spearmen":
+        cav = foe_sqs.get("Cavalry")
+        if cav and not cav["routed"]:
+            cd = nearest_foe_dist(sq, [u for u in cav["units"] if u.alive])
+            if cd < 260:
+                return "HOLD"
+        return "SHIELD WALL" if (ratio < 0.8 and dist < 150) else "ADVANCE"
+    if kind == "Infantry":
+        if ratio < 0.8 and dist < 150:
+            return "SHIELD WALL"
+        if ratio > 1.1 and 50 < dist < 280:
+            return "CHARGE"
+        return "ADVANCE"
+    if kind == "Archers":
+        if T >= 5:
+            return "ADVANCE" if (dist < 110 or dist > 260) else "HOLD"     # shoot from the spot, kite when pressed
+        return "ADVANCE"
+    if kind == "Cavalry":
+        if T >= 7:
+            inf = b["squads"][side].get("Infantry")
+            engaged = inf is None or nearest_foe_dist(inf, foes) < 90
+            if not engaged and t < 30:
+                return "HOLD"
+            if t < 60:
+                return "FLANK"
+            return "CHARGE"
+        if T >= 5:
+            return "FLANK"
+        return "CHARGE" if ratio > 1.0 else "ADVANCE"
+    return "ADVANCE"
+
+def commander_think(b, side):
+    T = tactics_of(b, side)
+    if T <= 0:
+        return
+    foe_side = "enemy" if side == "player" else "player"
+    foes = [u for u in b["units"] if u.side == foe_side and u.alive
+            and u.state != "rout" and not u.support]
+    mine = active_hp(b, side)
+    theirs = max(1.0, active_hp(b, foe_side))
+    ratio = mine / theirs
+    b.setdefault("read", {})[side] = read_battle(b, side, foes)
+    # Whole-army withdrawal: only a skilled player commander calls it.
+    # A smart commander also saves his men from a lost fight, but never abandons land he is defending.
+    if side == "player" and T >= (4 if F["wd"] else 6) and ratio < (0.4 if T >= 6 else 0.3) and b["t"] > 20 \
+            and not b["withdraw"] and not (T < 6 and b["read"][side]["defending"]):
+        b["withdraw"] = True
+        b["p_thresh"] = max(b["p_thresh"], 0.6)
+        issue_order(b, side, "ALL", "RETREAT")
+        notify("The commander calls a withdrawal!", 3.0)
+        return
+    if b["withdraw"] and side == "player":
+        return
+    eps = clamp(0.6 - 0.055 * T, 0.03, 0.6)
+    rep = repertoire(T)
+    foe_sqs = b["squads"][foe_side]
+    for sq in b["squads"][side].values():
+        if sq["routed"]:
+            continue
+        if b["t"] - sq["order_t"] < 3.0 and sq["pending"] is None:
+            continue
+        order = desired_order(b, side, sq, T, ratio, foes, foe_sqs)
+        if order is None:
+            continue
+        if order not in rep:
+            order = REPERTOIRE_FALLBACK.get(order, "ADVANCE")
+            b["why_now"] = None
+        if random.random() < eps:
+            order = random.choice(rep)               # a lapse of judgement
+            b["why_now"] = None
+        issue_order(b, side, sq["kind"], order)
+        b["why_now"] = None
+
+def update_commanders(b, dt):
+    if b["t"] < DEPLOY_TIME + 0.5:
+        return
+    for side in ("player", "enemy"):
+        b["think"][side] -= dt
+        if b["think"][side] <= 0:
+            T = max(1, tactics_of(b, side))
+            b["think"][side] = max(1.0, 7.5 - 0.65 * T)
+            commander_think(b, side)
+
+def award_commander_xp(b, victory, rewards):
+    gain = (3 if victory else 1) + (2 if b["fallen"]["enemy"] else 0)
+    commander["xp"] += gain
+    rewards.append(f"{commander['name']} gains {gain} experience.")
+    while commander["level"] < 10 and commander["xp"] >= 3 * commander["level"]:
+        commander["xp"] -= 3 * commander["level"]
+        commander["level"] += 1
+        rewards.append(f"{commander['name']} reaches level {commander['level']}: "
+                       f"{tactics_label(commander['level'])} tactics.")
+    if commander["level"] >= 10:
+        commander["xp"] = 0
+
+# -------------------- 5.3: TACTICS, COMMANDER STYLES, SKILL & DISCIPLINE XP ----
+
+STYLE_LIST = ["Flank-Heavy", "Headhunter", "Attrition & Supply", "Shock & Breakthrough",
+              "Missile-First", "Ambush & Terrain", "Counter-Puncher", "Opportunist",
+              "Disciplined Anchor"]
+
+STYLES = {
+    "Flank-Heavy": {"info": "Holds fast cavalry back to sweep the flanks and hit rears.",
+                    "tactics": ["Double Envelopment", "Pincer Movement", "Rolling Flank", "Oblique Order"]},
+    "Headhunter": {"info": "Sends elites and volleys straight at the enemy commander.",
+                   "tactics": ["Counter-Charge", "Hammer and Anvil", "Night / Dawn Surprise"]},
+    "Attrition & Supply": {"info": "Avoids pitched charges: wagons, delay and high ground.",
+                           "tactics": ["Wagenburg", "Chevauchee / Fabian Delay", "Defense in Depth"]},
+    "Shock & Breakthrough": {"info": "Stacks elites in the centre to punch through in one blow.",
+                             "tactics": ["Counter-Charge", "Hammer and Anvil", "Night / Dawn Surprise"]},
+    "Missile-First": {"info": "Softens the enemy with volleys; melee only after the line breaks.",
+                      "tactics": ["Skirmish Screen & Volley", "Crossing the T / Funnel", "Wagenburg"]},
+    "Ambush & Terrain": {"info": "Fights from forests, hills and marsh; hates open plains.",
+                         "tactics": ["Ambush from Dead Ground", "False Gap / Lure the Center", "Feigned Retreat"]},
+    "Counter-Puncher": {"info": "Holds a shield wall, lets the foe tire, then hits with fresh reserves.",
+                        "tactics": ["Defense in Depth", "Counter-Charge", "Crossing the T / Funnel"]},
+    "Opportunist": {"info": "Raids weak flanks and chases routers for ransom and salvage.",
+                    "tactics": ["Feigned Retreat", "Pincer Movement", "Rolling Flank"]},
+    "Disciplined Anchor": {"info": "Rigid geometry. Closes gaps and ignores feigned retreats.",
+                           "tactics": ["Oblique Order", "Defense in Depth", "Wagenburg"]},
+}
+
+# name: (minimum commander T, fit(shares, ratio, terrain), one-line description)
+def _sh(s, k):
+    return s.get(k, 0.0)
+
+TACTICS = {
+    "Feigned Retreat": (5, lambda s, r, t: 2 * _sh(s, "Cavalry") + _sh(s, "Infantry"),
+                        "Pretend to break, then turn on the pursuers."),
+    "Hammer and Anvil": (3, lambda s, r, t: 3 * _sh(s, "Cavalry") + _sh(s, "Infantry") + _sh(s, "Spearmen"),
+                         "Foot hold the line; cavalry strike the rear."),
+    "Chevauchee / Fabian Delay": (2, lambda s, r, t: 0.7 if r < 0.9 else 0.1,
+                                  "Avoid the big fight; harass and wear them down."),
+    "Double Envelopment": (6, lambda s, r, t: 3 * _sh(s, "Cavalry") if r > 0.9 else 0.1,
+                           "Centre holds while both flanks close (Cannae)."),
+    "Wagenburg": (2, lambda s, r, t: 1.5 * _sh(s, "Archers") + (0.4 if r < 1.0 else 0.0),
+                  "A wagon fort: strong defence, archers behind cover."),
+    "Ambush from Dead Ground": (3, lambda s, r, t: 0.6 if t in ("forest", "hills", "marsh") else 0.1,
+                                "Wait unseen, then burst out together."),
+    "Oblique Order": (7, lambda s, r, t: _sh(s, "Infantry"),
+                      "Strong wing attacks; the other wing refuses."),
+    "Pincer Movement": (4, lambda s, r, t: 2 * _sh(s, "Cavalry") + 0.5 * _sh(s, "Infantry") if r > 0.9 else 0.1,
+                        "Both wings squeeze the enemy centre."),
+    "False Gap / Lure the Center": (5, lambda s, r, t: _sh(s, "Infantry") + 1.5 * _sh(s, "Cavalry"),
+                                    "Open a gap in the middle to draw them in."),
+    "Rolling Flank": (6, lambda s, r, t: 2.5 * _sh(s, "Cavalry"),
+                      "Wing after wing sweeps round in sequence."),
+    "Defense in Depth": (4, lambda s, r, t: 1.5 * _sh(s, "Spearmen") + 0.8 * _sh(s, "Archers"),
+                         "Layered lines; fall back and absorb."),
+    "Counter-Charge": (3, lambda s, r, t: 1.5 * _sh(s, "Cavalry") + (0.3 if r < 1.0 else 0.0),
+                       "Meet their charge with one of your own."),
+    "Skirmish Screen & Volley": (2, lambda s, r, t: 2.5 * _sh(s, "Archers"),
+                                 "Skirmishers and volleys before the lines meet."),
+    "Night / Dawn Surprise": (3, lambda s, r, t: 0.35,
+                              "A sudden assault at the start of the battle."),
+    "Crossing the T / Funnel": (5, lambda s, r, t: 1.5 * _sh(s, "Archers") + (0.5 * _sh(s, "Infantry") if r < 1.1 else 0.0),
+                                "Hold a chokepoint where all shots converge."),
+}
+
+TACTIC_MOD = {
+    "Feigned Retreat": {"dmg": {"Cavalry": 0.08}},
+    "Hammer and Anvil": {"dmg": {"Cavalry": 0.12}},
+    "Chevauchee / Fabian Delay": {"dmg": {"Archers": 0.08, "Cavalry": 0.05}},
+    "Double Envelopment": {"dmg": {"Cavalry": 0.10}},
+    "Wagenburg": {"hp": {"Infantry": 0.12, "Spearmen": 0.12, "Archers": 0.12}, "dmg": {"Archers": 0.10}},
+    "Ambush from Dead Ground": {"dmg": {"Infantry": 0.10, "Spearmen": 0.10, "Archers": 0.10, "Cavalry": 0.10}},
+    "Oblique Order": {"dmg": {"Infantry": 0.06}},
+    "Pincer Movement": {"dmg": {"Cavalry": 0.10, "Infantry": 0.04}},
+    "False Gap / Lure the Center": {"dmg": {"Cavalry": 0.10}},
+    "Rolling Flank": {"dmg": {"Cavalry": 0.06, "Infantry": 0.03}},
+    "Defense in Depth": {"hp": {"Infantry": 0.10, "Spearmen": 0.10}},
+    "Counter-Charge": {"dmg": {"Cavalry": 0.08, "Infantry": 0.08}},
+    "Skirmish Screen & Volley": {"dmg": {"Archers": 0.12}},
+    "Night / Dawn Surprise": {},
+    "Crossing the T / Funnel": {"dmg": {"Archers": 0.15}},
+}
+
+STYLE_MOD = {
+    "Flank-Heavy": {"dmg": {"Cavalry": 0.08}},
+    "Headhunter": {},
+    "Attrition & Supply": {"hp": {"Infantry": 0.08, "Spearmen": 0.08, "Archers": 0.08, "Cavalry": 0.08}},
+    "Shock & Breakthrough": {},
+    "Missile-First": {"dmg": {"Archers": 0.12}},
+    "Ambush & Terrain": {},
+    "Counter-Puncher": {"hp": {"Infantry": 0.10, "Spearmen": 0.10}},
+    "Opportunist": {"dmg": {"Cavalry": 0.05}},
+    "Disciplined Anchor": {},
+}
+
+FACTION_STYLES = {
+    "Bandits": ["Opportunist", "Ambush & Terrain", "Flank-Heavy"],
+    "Tribes": ["Ambush & Terrain", "Flank-Heavy", "Shock & Breakthrough"],
+    "Free Folk": ["Counter-Puncher", "Disciplined Anchor", "Missile-First"],
+    "Kingdom": STYLE_LIST,
+    "Realm": STYLE_LIST,
+}
+SCN_STYLE = {"ambush": "Counter-Puncher", "blockade": "Disciplined Anchor",
+             "invasion": "Attrition & Supply", "legion": "Shock & Breakthrough"}
+
+def pick_style(faction):
+    return random.choice(FACTION_STYLES.get(faction, STYLE_LIST))
+
+def choose_tactic(T, style, shares, ratio, terrain):
+    pref = STYLES.get(style, {}).get("tactics", [])
+    scores = {}
+    for name, (need, fit, _d) in TACTICS.items():
+        if T < need:
+            continue
+        sc = fit(shares, ratio, terrain)
+        if name in pref:
+            sc += 0.55
+        sc += random.gauss(0.0, max(0.03, 0.25 - 0.02 * T))
+        scores[name] = sc
+    if not scores:
+        return None
+    return max(scores, key=scores.get)
+
+def add_mods(hp_m, dmg_m, mod, T, scale=1.0):
+    s = (0.5 + 0.08 * T) * scale
+    for k, v in mod.get("hp", {}).items():
+        hp_m[k] *= 1.0 + v * s
+    for k, v in mod.get("dmg", {}).items():
+        dmg_m[k] *= 1.0 + v * s
+
+def style_terrain_mult(style, terrain):
+    if style != "Ambush & Terrain":
+        return 1.0
+    return 1.10 if terrain in ("forest", "hills", "marsh") else 0.94
+
+def tactic_order(b, side, sq, T, ratio, foes, foe_sqs):
+    # The commander's plan, expressed as orders. Returns None to fall back to defaults.
+    tac = b["tactic"][side]
+    style = b["style"][side]
+    foe_side = "enemy" if side == "player" else "player"
+    anchored = b["style"][foe_side] == "Disciplined Anchor"
+    kind = sq["kind"]
+    t = b["t"] - DEPLOY_TIME
+    dist = nearest_foe_dist(sq, foes)
+    inf = kind in ("Infantry", "Spearmen")
+    cav = kind == "Cavalry"
+    arc = kind == "Archers"
+    if tac == "Feigned Retreat":
+        if cav or kind == "Infantry":
+            ph = (t - 18.0) % 34.0
+            if t < 18:
+                return "HOLD" if cav else "ADVANCE"
+            if ph < 9 and not anchored:
+                return "RETREAT" if dist < 220 else "HOLD"
+            return "CHARGE" if ph < 22 else "ADVANCE"
+        return "ADVANCE" if arc else "HOLD"
+    if tac == "Hammer and Anvil":
+        if inf:
+            return "SHIELD WALL" if dist < 160 else "HOLD"
+        if cav:
+            return "HOLD" if t < 24 else "CHARGE"
+        return "HOLD"
+    if tac == "Chevauchee / Fabian Delay":
+        if t < 55 and ratio < 1.5:
+            if cav:
+                return "FLANK"
+            if arc:
+                return "ADVANCE" if dist > 190 else "HOLD"
+            return "HOLD"
+        return "ADVANCE"
+    if tac == "Double Envelopment":
+        if cav:
+            return "FLANK" if t < 40 else "CHARGE"
+        if inf:
+            return "HOLD" if t < 40 else "ADVANCE"
+        return "HOLD" if t < 40 else "ADVANCE"
+    if tac == "Wagenburg":
+        if inf:
+            return "SHIELD WALL" if dist < 200 else "HOLD"
+        return "HOLD"
+    if tac == "Ambush from Dead Ground":
+        if t < 40 and dist > 150:
+            return "HOLD"
+        return "CHARGE" if not arc else "ADVANCE"
+    if tac == "Oblique Order":
+        if kind == "Infantry":
+            return "ADVANCE"
+        if cav:
+            return "FLANK"
+        return "HOLD"
+    if tac == "Pincer Movement":
+        if cav or kind == "Infantry":
+            return "FLANK" if t < 45 else "CHARGE"
+        return "ADVANCE"
+    if tac == "False Gap / Lure the Center":
+        if kind == "Infantry":
+            if 14 <= t < 26 and not anchored:
+                return "RETREAT" if dist < 200 else "HOLD"
+            return "SHIELD WALL" if t >= 26 and dist < 150 else "ADVANCE"
+        if cav:
+            return "HOLD" if t < 24 else "FLANK" if t < 50 else "CHARGE"
+        return "HOLD" if kind == "Spearmen" and t < 24 else "ADVANCE"
+    if tac == "Rolling Flank":
+        if cav:
+            return "FLANK" if t < 35 else "CHARGE"
+        if kind == "Infantry":
+            return "ADVANCE" if t < 30 else ("FLANK" if t < 62 else "CHARGE")
+        return "ADVANCE" if t > 20 else "HOLD"
+    if tac == "Defense in Depth":
+        if kind == "Spearmen":
+            return "SHIELD WALL" if dist < 180 else "HOLD"
+        if kind == "Infantry":
+            return "HOLD" if t < 30 else "ADVANCE"
+        return "HOLD"
+    if tac == "Counter-Charge":
+        if (cav or kind == "Infantry") and dist < 110:
+            return "CHARGE"
+        return "HOLD" if (cav or inf) else "ADVANCE"
+    if tac == "Skirmish Screen & Volley":
+        if arc:
+            return "ADVANCE" if (dist > 200 or dist < 90) else "HOLD"
+        return "HOLD" if t < 25 else "ADVANCE"
+    if tac == "Night / Dawn Surprise":
+        return "CHARGE" if t < 30 and not arc else "ADVANCE"
+    if tac == "Crossing the T / Funnel":
+        if inf:
+            return "SHIELD WALL" if dist < 190 else "HOLD"
+        return "HOLD"
+    return None
+
+def style_order(b, side, sq, T, ratio, foes, foe_sqs):
+    style = b["style"][side]
+    kind = sq["kind"]
+    t = b["t"] - DEPLOY_TIME
+    dist = nearest_foe_dist(sq, foes)
+    foe_side = "enemy" if side == "player" else "player"
+    inf = kind in ("Infantry", "Spearmen")
+    if style == "Counter-Puncher":
+        fs = [u for u in foes if u.kind != "Commander"]
+        if fs and sum(u.stam for u in fs) / len(fs) < 55 and kind in ("Infantry", "Cavalry"):
+            return "CHARGE"
+        if inf and dist < 160:
+            return "SHIELD WALL"
+    elif style == "Flank-Heavy":
+        if kind == "Cavalry" and t < 50:
+            return "FLANK"
+    elif style == "Missile-First":
+        us = b["squads"][side].get("Archers")
+        broke = us is None or us["routed"] or us["start"] and \
+            sum(1 for u in us["units"] if u.alive) < 0.65 * us["start"]
+        if inf and t < 30 and not broke:
+            return "HOLD"
+        if kind == "Archers":
+            return "HOLD" if 100 < dist < 250 else "ADVANCE"
+    elif style == "Shock & Breakthrough":
+        if kind == "Infantry" and ratio > 0.9 and 50 < dist < 280:
+            return "CHARGE"
+    elif style == "Opportunist":
+        if kind == "Cavalry" and any(s["routed"] for s in foe_sqs.values()):
+            return "CHARGE"
+    elif style == "Headhunter":
+        if kind == "Cavalry" and t > 20:
+            return "CHARGE"
+    elif style == "Attrition & Supply":
+        if ratio < 1.3 and inf:
+            return "HOLD" if t < 45 else "ADVANCE"
+    elif style == "Ambush & Terrain":
+        if b["env"]["terrain"] != "plains" and t < 35 and dist > 150:
+            return "HOLD"
+    elif style == "Disciplined Anchor":
+        if inf and dist < 140:
+            return "SHIELD WALL"
+    return None
+
+def setup_command(b, side, T, style, shares, ratio, hp_m=None, dmg_m=None):
+    sc = 0.55 if side == "enemy" else 1.0     # foes get a lighter touch of tactic and style bonuses
+    terr = b["env"]["terrain"]
+    tac = choose_tactic(T, style, shares, ratio, terr)
+    b["tactic"][side] = tac
+    b["style"][side] = style
+    if hp_m is not None:
+        if tac:
+            add_mods(hp_m, dmg_m, TACTIC_MOD.get(tac, {}), T, sc)
+        add_mods(hp_m, dmg_m, STYLE_MOD.get(style, {}), T, sc)
+        tm = style_terrain_mult(style, terr)
+        if tm != 1.0:
+            for k in dmg_m:
+                dmg_m[k] *= 1.0 + (tm - 1.0) * sc
+    if tac == "Night / Dawn Surprise":
+        b["surprise"][side] = DEPLOY_TIME + 8.0 + 22.0
+
+def post_deploy(b):
+    # Style behaviours that need live units: headhunters, anchors, shock troops.
+    for side in ("player", "enemy"):
+        style = b["style"][side]
+        foe = "enemy" if side == "player" else "player"
+        fc = b["cmd"][foe]["Commander"]
+        for u in b["units"]:
+            if u.side != side or u.support:
+                continue
+            if style == "Headhunter" and (u.rank >= 5 or u.kind == "Cavalry"):
+                u.hunt = fc
+            if style == "Shock & Breakthrough" and u.rank >= 5 and u.kind in ("Infantry", "Cavalry"):
+                u.dmg *= 1.08
+        if style == "Disciplined Anchor":
+            for sq in b["squads"][side].values():
+                sq["disc"] = min(10.0, sq["disc"] + 0.7)
+
+def tactic_line(b, side="player"):
+    tac = b["tactic"].get(side)
+    return (tac or "no set plan") + " / " + b["style"].get(side, "")
+
+# ---------------- SKILL & DISCIPLINE: soldiers keep learning ----------------
+
+SK_COST = 100.0                                   # linear: same XP for every skill level
+DI_COST = [40, 60, 95, 150, 240, 380, 600, 950, 1500]   # exponential: late levels are rare
+YARD_SKILL_CAP = 6                                # drilling at home stops here; 7+ needs battles
+YARD_DISC_CAP = 5
+
+SKILL_ABILITIES = [
+    ("Wild Swing / Loose Shot", "Basic telegraphed attack. No defensive reaction."),
+    ("Guard Up", "Raises guard after attacking: -4% damage taken."),
+    ("Parry", "Deflects melee strikes (see parry chance)."),
+    ("Shield Bash / Shove", "12% chance on a hit to stagger the foe's next swing."),
+    ("Riposte", "After a parry, 40% to strike straight back."),
+    ("Feint / Target Leading", "+5% to hit weaker foes; archers lead moving targets."),
+    ("Bind & Half-Sword", "Thrusts into armor gaps: ignores half of the foe's armor."),
+    ("Flowing Counter / Snap Shot", "+5% parry; archers shoot 8% faster."),
+    ("Masterstroke", "Parry and strike as one: stronger, likelier ripostes."),
+    ("Flawless Execution", "No wasted motion: faster recovery, more crits, heavier staggers."),
+]
+
+def eff_skill(s):
+    return int(clamp(max(RANKS[s["rank"]][1], s.get("sk", 0)), 1, 10))
+
+def eff_disc(s):
+    return int(clamp(max(RANKS[s["rank"]][2], s.get("di", 0)), 1, 10))
+
+def add_skill_xp(s, amt, cap=10):
+    lvl = eff_skill(s)
+    if lvl >= cap:
+        return 0
+    s["skxp"] = s.get("skxp", 0.0) + amt
+    ups = 0
+    while lvl < cap and s["skxp"] >= SK_COST:
+        s["skxp"] -= SK_COST
+        lvl += 1
+        ups += 1
+    s["sk"] = lvl
+    return ups
+
+def add_disc_xp(s, amt, cap=10):
+    lvl = eff_disc(s)
+    if lvl >= cap:
+        return 0
+    s["dixp"] = s.get("dixp", 0.0) + amt
+    ups = 0
+    while lvl < cap and s["dixp"] >= DI_COST[lvl - 1]:
+        s["dixp"] -= DI_COST[lvl - 1]
+        lvl += 1
+        ups += 1
+    s["di"] = lvl
+    return ups
+
+def skill_progress(s):
+    lvl = eff_skill(s)
+    return 1.0 if lvl >= 10 else clamp(s.get("skxp", 0.0) / SK_COST, 0, 1)
+
+def disc_progress(s):
+    lvl = eff_disc(s)
+    return 1.0 if lvl >= 10 else clamp(s.get("dixp", 0.0) / DI_COST[lvl - 1], 0, 1)
+
+def grant_battle_xp(b, victory, rewards):
+    n_p = max(1, b["n_units"]["player"])
+    shock = b["dead_units"]["player"] / float(n_p)
+    outnum = b["n_units"]["enemy"] / float(n_p)
+    ups_sk = ups_di = 0
+    best = None
+    for u in b["units"]:
+        if u.side != "player" or u.support:
+            continue
+        k = u.kills // max(1, len(u.sids))
+        hurt = 1.0 - clamp(u.hp / max(1.0, u.maxhp), 0.0, 1.0)
+        for sid in u.sids:
+            s = by_id(sid)
+            if s is None:
+                continue
+            ups_sk += add_skill_xp(s, 45 + 14 * k + (10 if victory else 0))
+            ups_di += add_disc_xp(s, 12 + (8 if victory else 4) + 70 * shock
+                                  + 10 * max(0.0, outnum - 1.0) + 25 * hurt
+                                  + (15 if b["fallen"]["player"] else 0))
+            sk = eff_skill(s)
+            if best is None or sk > best[0]:
+                best = (sk, s)
+    if ups_sk or ups_di:
+        rewards.append(f"Veterans learned: {ups_sk} skill and {ups_di} discipline levels gained.")
+    if best and best[0] >= 7 and ups_sk:
+        rewards.append(f"{best[1]['name']} (Skill {best[0]}): {SKILL_ABILITIES[best[0] - 1][0]}.")
+
+_duty_xp_t = [0.0]
+
+def duty_xp_tick(dt):
+    # Drilling and duty teach slowly, but only up to the training-yard caps.
+    _duty_xp_t[0] += dt
+    if _duty_xp_t[0] < 20.0:
+        return
+    _duty_xp_t[0] = 0.0
+    mult = 1.0 + 0.15 * (blevels["Barracks"] + blevels["Town Garrison"] + blevels["Muster Yard"]) \
+        + 0.2 * blevels["Training Grounds"]
+    for s in roster:
+        if s["inj"] >= 30:
+            continue
+        d = s["duty"]
+        if d == "reserve":
+            sk, di = 2.0, 1.5
+        elif d.startswith("grd"):
+            sk, di = 1.5, 3.0
+        elif d.startswith("sec") or d.startswith("esc"):
+            sk, di = 4.0, 2.0
+        else:
+            sk, di = 3.0, 2.0
+        add_skill_xp(s, sk * mult, YARD_SKILL_CAP)
+        add_disc_xp(s, di * mult, YARD_DISC_CAP)
+
+# -------------------- 5.3: BATTLEFIELD STRUCTURES ---------------------------
+# The campaign tile builds the battlefield: your own land shows your real village
+# (houses from your Houses, barns from Farms, towers from Watchtowers, walls from
+# Walls), enemy land shows its faction's camp, castle or hamlet. Structures matter:
+#   houses / walls / towers give cover, barns and towers give archers range,
+#   fences and rivers slow troops, bridges become chokepoints, roads speed marches.
+
+CELL = 20
+# kind: (w, h, slow, cavslow, cover, range)
+STRUCT_FX = {
+    "house": (34, 26, 0.8, 0.5, 0.20, 1.0),
+    "barn": (54, 36, 0.8, 0.5, 0.18, 1.2),
+    "fence": (62, 6, 0.5, 0.4, 0.0, 1.0),
+    "wall": (74, 10, 0.35, 0.3, 0.30, 1.0),
+    "tower": (22, 22, 0.7, 0.5, 0.30, 1.35),
+    "tent": (30, 22, 0.85, 0.6, 0.10, 1.0),
+    "hut": (28, 24, 0.8, 0.5, 0.15, 1.0),
+    "stakes": (50, 6, 0.55, 0.35, 0.05, 1.0),
+    "well": (12, 12, 0.8, 0.6, 0.05, 1.0),
+    "totem": (8, 8, 1.0, 1.0, 0.0, 1.0),
+    "farm": (84, 54, 0.92, 0.85, 0.0, 1.0),
+    "wagon": (46, 14, 0.4, 0.3, 0.35, 1.2),
+}
+
+def _mark(grid, x, y, w, h, slow, cav, cover, rng, replace=False):
+    for gx in range(int(x // CELL), int((x + w) // CELL) + 1):
+        for gy in range(int(y // CELL), int((y + h) // CELL) + 1):
+            old = grid.get((gx, gy))
+            if old is None or replace:
+                grid[(gx, gy)] = (slow, cav, cover, rng)
+            else:
+                grid[(gx, gy)] = (min(old[0], slow), min(old[1], cav),
+                                  max(old[2], cover), max(old[3], rng))
+
+def _add(env, kind, x, y, w=None, h=None):
+    fx = STRUCT_FX[kind]
+    w = w or fx[0]
+    h = h or fx[1]
+    env["structs"].append({"kind": kind, "x": x, "y": y, "w": w, "h": h})
+    if kind not in ("farm",):
+        _mark(env["grid"], x, y, w, h, fx[2], fx[3], fx[4], fx[5])
+    else:
+        _mark(env["grid"], x, y, w, h, fx[2], fx[3], 0.0, 1.0)
+
+def _village(env, rnd, houses, barns, towers, walls, fences, cx=500, cy=260):
+    # central square with a well, houses around it, barns and farms on the edges
+    _add(env, "well", cx - 6, cy - 6)
+    slots = []
+    for ring, rad in ((1, 70), (2, 120)):
+        n = 5 if ring == 1 else 8
+        for i in range(n):
+            a = 6.283 * i / n + rnd.random() * 0.3
+            slots.append((cx + math.cos(a) * rad * 1.35, cy + math.sin(a) * rad * 0.8))
+    rnd.shuffle(slots)
+    for (x, y) in slots[:houses]:
+        _add(env, "house", x - 17, y - 13)
+    for k in range(barns):
+        _add(env, "barn", cx + (-1 if k % 2 == 0 else 1) * rnd.randint(150, 200) - 27,
+             cy + rnd.randint(-120, 120))
+    for k in range(towers):
+        _add(env, "tower", cx + (-1 if k % 2 == 0 else 1) * rnd.randint(95, 170) - 11,
+             cy + (-1 if (k // 2) % 2 == 0 else 1) * rnd.randint(70, 150))
+    for k in range(walls):
+        _add(env, "wall", cx - 37 + rnd.randint(-120, 120), 78 if k % 2 == 0 else WORLD_H - 90)
+    for k in range(fences):
+        horiz = rnd.random() < 0.5
+        x = cx + rnd.randint(-210, 190)
+        y = cy + rnd.randint(-150, 140)
+        _add(env, "fence", x, y, 62 if horiz else 6, 6 if horiz else 62)
+
+def _settle_structs(env, rnd, stl):
+    n0 = len(env["structs"])
+    _settle_structs0(env, rnd, stl)
+    for s in env["structs"][n0:]:
+        s["stl"] = stl["level"]
+        s["styp"] = stl["type"]
+
+def _settle_structs0(env, rnd, stl):
+    lv, typ = stl["level"], stl["type"]
+    if typ == "Watch Post":
+        for k in range(lv + 1):
+            _add(env, "tower", 340 + rnd.randint(-30, 30), int(WORLD_H * (k + 1) / (lv + 2)) - 11)
+    elif typ == "Fort":
+        gx = 380
+        for y0 in range(50, WORLD_H - 50, 70):
+            if 200 < y0 < 300:
+                continue                                   # the gate
+            _add(env, "wall", gx, y0, 12, 70)
+        env["gates"] = [(gx, 260, 330)]
+        _add(env, "tower", gx - 5, 190)
+        _add(env, "tower", gx - 5, 300)
+        if lv >= 2:
+            _add(env, "tower", gx - 5, 60)
+            _add(env, "tower", gx - 5, WORLD_H - 80)
+        if lv >= 3:
+            for k in range(4):
+                _add(env, "stakes", gx + 40, 70 + k * 110, 6, 50)
+    elif typ == "Village":
+        for k in range(2 * lv):
+            _add(env, "house", 300 + rnd.randint(0, 170), 70 + rnd.randint(0, WORLD_H - 150))
+        if lv >= 2:
+            _add(env, "barn", 330 + rnd.randint(0, 80), 110 + rnd.randint(0, 260))
+    elif typ == "Supply Depot":
+        for k in range(1 + lv):
+            _add(env, "barn", 300 + (k % 2) * 90, 90 + k * 95)
+        _add(env, "fence", 300, 70, 62, 6)
+        _add(env, "well", 400, 250)
+
+def build_field(env, tx, ty, tile):
+    # Fill env["structs"] and env["grid"] from the campaign tile. Same tile = same field.
+    rnd = random.Random(tx * 7919 + ty * 104729 + 17)
+    env["structs"] = []
+    env["grid"] = {}
+    env["roads"] = []
+    env["rivers"] = []
+    kind = "village"
+    owner = territories[ty][tx]["owner"]
+    faction = tile.get("faction", "Kingdom") if owner != 1 else "Realm"
+    if owner == 1:
+        h = blevels["House"]
+        _village(env, rnd, int(clamp(3 + h, 3, 12)), int(clamp(blevels["Farm"] // 2, 1, 3)),
+                 int(clamp(blevels["Watchtower"], 0, 3)), int(clamp(blevels["Walls"], 0, 3)), 3)
+        env["roads"].append((0, 250, WORLD_W, 34))
+        env["kind"] = "your village"
+        stl = territories[ty][tx].get("settle")
+        if stl:
+            _settle_structs(env, rnd, stl)
+            env["kind"] = "your village + " + stl["type"].lower()
+    elif faction == "Bandits":
+        for k in range(4):
+            _add(env, "tent", 560 + rnd.randint(-40, 140), 120 + k * 80 + rnd.randint(-15, 15))
+        for k in range(4):
+            _add(env, "stakes", 520 + rnd.randint(-30, 40), 90 + k * 95, 6, 50)
+        env["kind"] = "bandit camp"
+    elif faction == "Tribes":
+        for k in range(4):
+            _add(env, "hut", 560 + rnd.randint(-40, 130), 110 + k * 85 + rnd.randint(-12, 12))
+        _add(env, "totem", 640, 250)
+        _add(env, "totem", 600, 150)
+        env["kind"] = "tribal camp"
+    elif faction == "Free Folk" or tile.get("strength", 0) < 22:
+        _village(env, rnd, 6, 1, 0, 0, 4, cx=540)
+        env["roads"].append((0, 250, WORLD_W, 30))
+        env["kind"] = "hamlet"
+    else:
+        # castle siege: a wall line with a gate gap and flanking towers
+        gx = 690
+        gap_top, gap_bot = 225, 295
+        for y0 in range(70, gap_top - 60, 70):
+            _add(env, "wall", gx, y0, 12, 70)
+        _add(env, "wall", gx, gap_top - 70, 12, 70)
+        _add(env, "wall", gx, gap_bot, 12, 70)
+        env["gates"] = [(gx, gap_top, gap_bot)]
+        for y0 in range(gap_bot + 70, WORLD_H - 60, 70):
+            _add(env, "wall", gx, y0, 12, 70)
+        _add(env, "tower", gx - 6, gap_top - 30)
+        _add(env, "tower", gx - 6, gap_bot + 8)
+        _add(env, "tower", gx - 6, 62)
+        _add(env, "tower", gx - 6, WORLD_H - 84)
+        env["kind"] = "castle"
+    # a river crossing now and then: a slow ford with a bridge chokepoint
+    if env["kind"] in ("hamlet", "your village") and rnd.random() < 0.3 or \
+            env["terrain"] == "marsh" and rnd.random() < 0.5:
+        rx = rnd.randint(430, 570)
+        env["rivers"].append((rx, 0, 46, WORLD_H))
+        _mark(env["grid"], rx, 0, 46, WORLD_H, 0.4, 0.3, 0.0, 1.0, True)
+        by = rnd.randint(150, 330)
+        env["bridge"] = (rx - 4, by, 54, 34)
+        _mark(env["grid"], rx - 4, by, 54, 34, 1.0, 1.0, 0.0, 1.0, True)
+        env["kind"] += " + river crossing"
+    for (px, py, pw, ph) in env["roads"]:
+        for gx in range(int(px // CELL), int((px + pw) // CELL) + 1):
+            for gy in range(int(py // CELL), int((py + ph) // CELL) + 1):
+                if (gx, gy) not in env["grid"]:
+                    env["grid"][(gx, gy)] = (1.12, 1.12, 0.0, 1.0)
+    # trees slow cavalry and give some cover
+    for (x, y, r, _v) in env["trees"]:
+        c = env["grid"].get((int(x // CELL), int(y // CELL)))
+        if c is None:
+            env["grid"][(int(x // CELL), int(y // CELL))] = (0.85, 0.6, 0.12, 1.0)
+    return env["kind"]
+
+def cell_at(b, u):
+    return b["grid"].get((int(u.x) // CELL, int(u.y) // CELL))
+
+# -------------------- 0.5.5: BATTLE LAYOUTS, WEATHER, EFFECTS, BACKUP ---------------------
+
+# ---- settings helpers (how long the battlefield remembers) ----
+FADE_OPTS = [30, 90, 180, 360, 900, 0]            # 0 = stays for the whole battle
+WEATHER_OPTS = ["Auto", "Clear", "Rain", "Fog", "Snow", "Storm"]
+EFFECT_OPTS = ["FULL", "BASIC", "OFF"]
+OVERLAY_OPTS = ["DEPLOY", "ALWAYS", "OFF"]
+WEATHERS = ["Clear", "Rain", "Fog", "Snow", "Storm"]
+
+def fade_label(v):
+    if v == 0:
+        return "NEVER"
+    return f"{v} sec" if v < 120 else f"{v // 60} min"
+
+def fade_for(key):
+    v = settings.get(key, 0)
+    return 1e9 if v == 0 else float(v)
+
+def cycle_opt(opts, cur):
+    return opts[(opts.index(cur) + 1) % len(opts)] if cur in opts else opts[0]
+
+WEATHER_INFO = {
+    "Clear": "Dry ground. No penalties.",
+    "Rain": "The ground slowly turns to mud: everyone slows (horses most), charges hit softer, arrows fly shorter.",
+    "Fog": "Archers lose a third of their range. Cavalry and charging troops are unaffected.",
+    "Snow": "A cold, slow field: all troops move a little slower, horses more. Footprints show clearly.",
+    "Storm": "Heavy rain and wind: fast mud, short and scattered arrows, thunder shakes nerves.",
+}
+
+def pick_weather(terrain):
+    s = settings.get("weather", "Auto")
+    if s in WEATHERS:
+        return s
+    w = {"Clear": 52, "Rain": 22, "Fog": 10, "Snow": 6, "Storm": 10}
+    if terrain == "marsh":
+        w["Rain"] += 14
+        w["Fog"] += 14
+    elif terrain == "hills":
+        w["Snow"] += 8
+        w["Fog"] += 6
+    elif terrain == "forest":
+        w["Rain"] += 6
+    tot = sum(w.values())
+    r = random.uniform(0, tot)
+    for k in WEATHERS:
+        r -= w[k]
+        if r <= 0:
+            return k
+    return "Clear"
+
+def setup_weather(b):
+    wx = pick_weather(b["env"]["terrain"])
+    b["weather"] = wx
+    base = {"Rain": 0.22, "Storm": 0.35, "Snow": 0.12}.get(wx, 0.0)
+    if b["env"]["terrain"] == "marsh":
+        base += 0.2
+    b["mud"] = clamp(base, 0.0, 1.0)
+    b["puddles"] = []
+    b["wx_flash"] = 0.0
+    b["wx_thunder"] = random.uniform(6.0, 14.0)
+    b["wx_rain_t"] = 0.0
+    if wx != "Clear" and not b.get("headless"):
+        b["log"].append((0.0, "Weather: " + wx + ". " + WEATHER_INFO[wx].split(".")[0] + "."))
+    if wx in ("Rain", "Storm"):
+        for _ in range(int(6 + 10 * b["mud"])):
+            b["puddles"].append((random.uniform(60, WORLD_W - 60), random.uniform(50, WORLD_H - 50),
+                                 random.uniform(10, 26)))
+
+def update_weather(b, dt):
+    wx = b.get("weather", "Clear")
+    if wx == "Clear":
+        b["mud"] = max(0.0, b.get("mud", 0.0) - 0.0015 * dt)
+        return
+    m = b["mud"]
+    if wx == "Rain":
+        m = min(0.8, m + 0.0045 * dt)
+    elif wx == "Storm":
+        m = min(1.0, m + 0.009 * dt)
+    elif wx == "Snow":
+        m = min(0.3, m + 0.0015 * dt)
+    b["mud"] = m
+    if wx in ("Rain", "Storm") and len(b["puddles"]) < 36 and random.random() < dt * (0.4 if wx == "Rain" else 0.9):
+        b["puddles"].append((random.uniform(60, WORLD_W - 60), random.uniform(50, WORLD_H - 50),
+                             random.uniform(10, 28)))
+    if wx == "Storm":
+        b["wx_flash"] = max(0.0, b["wx_flash"] - dt)
+        b["wx_thunder"] -= dt
+        if b["wx_thunder"] <= 0:
+            b["wx_thunder"] = random.uniform(9.0, 20.0)
+            b["wx_flash"] = 0.3
+            if not b.get("headless") and not mute_sim:
+                play_sound("thunder", 0.6)
+    if wx in ("Rain", "Storm") and not b.get("headless") and not mute_sim:
+        b["wx_rain_t"] -= dt
+        if b["wx_rain_t"] <= 0:
+            b["wx_rain_t"] = 2.2
+            play_sound("rain", 0.16 if wx == "Rain" else 0.26)
+
+def wx_speed(b, u):
+    m = b.get("mud", 0.0)
+    f = 1.0 - m * (0.30 + (0.20 if u.kind == "Cavalry" else 0.0))
+    if b.get("weather") == "Snow":
+        f *= 0.88 if u.kind == "Cavalry" else 0.93
+    return max(0.45, f)
+
+def wx_range(b):
+    return {"Rain": 0.92, "Fog": 0.68, "Snow": 0.95, "Storm": 0.78}.get(b.get("weather"), 1.0)
+
+def wx_charge(b):
+    return 1.0 - 0.45 * b.get("mud", 0.0)
+
+# ---- combat effects: parry rings, block flashes, slashes, falls ----
+FX_LIFE = {"parry": 0.4, "block": 0.32, "slash": 0.22, "fall": 0.7, "stick": 2.5, "chip": 0.45,
+           "blood": 0.45, "ring": 0.5, "spray": 0.4}
+
+def fx_on(b, level="BASIC"):
+    if mute_sim or b.get("headless"):
+        return False
+    e = settings.get("effects", "FULL")
+    if e == "OFF":
+        return False
+    if level == "FULL" and (e != "FULL" or settings["graphics"] == "LOW"):
+        return False
+    return True
+
+def spawn_ev(b, x, y, kind, vx=0.0, vy=0.0, size=1.0, col=None):
+    fx = b["fx"]
+    cap = FX_CAP.get(settings["graphics"], 140) + 120
+    if len(fx) >= cap:
+        del fx[:30]
+    fx.append([x, y, vx, vy, 0.0, FX_LIFE.get(kind, 0.4), kind, size, col])
+
+def fx_parry(b, tg, at):
+    if not fx_on(b, "FULL"):
+        return
+    mx, my = (tg.x + at.x) / 2.0, (tg.y + at.y) / 2.0 - 3
+    spawn_ev(b, mx, my, "parry", size=1.0)
+    for _ in range(3):
+        a = random.uniform(0, 6.28)
+        spawn_ev(b, mx, my, "chip", math.cos(a) * 40, math.sin(a) * 40 - 10, 1.0, (255, 235, 150))
+    b["sfx"].append("parry")
+
+def fx_block(b, tg, at=None):
+    if not fx_on(b, "FULL"):
+        return
+    fc = 1 if tg.side == "player" else -1
+    sx = tg.x + tg.face * 7
+    spawn_ev(b, sx, tg.y - 3, "block", size=0.8)
+    for _ in range(2):
+        spawn_ev(b, sx, tg.y - 3, "chip", random.uniform(-30, 30), random.uniform(-35, 5), 1.0, (150, 110, 70))
+    if at is not None:
+        n = math.hypot(tg.x - at.x, tg.y - at.y) or 1.0
+        spawn_ev(b, sx, tg.y - 3, "stick", (tg.x - at.x) / n, (tg.y - at.y) / n, 1.0)
+    b["sfx"].append("block")
+
+def fx_slash(b, tg, at, crit):
+    if not fx_on(b, "FULL"):
+        return
+    dx, dy = tg.x - at.x, tg.y - at.y
+    n = math.hypot(dx, dy) or 1.0
+    spawn_ev(b, tg.x, tg.y - 3, "slash", dx / n, dy / n, 1.6 if crit else 1.0, (255, 80, 60) if crit else (240, 240, 230))
+    for _ in range(3 if crit else 1):
+        spawn_ev(b, tg.x, tg.y - 4, "blood", dx / n * 40 + random.uniform(-25, 25),
+                 dy / n * 40 + random.uniform(-30, 5), 1.0, (150, 24, 22))
+    if crit:
+        b["sfx"].append("crit")
+
+def fx_fall(b, u):
+    if not fx_on(b, "FULL"):
+        return
+    spawn_ev(b, u.x, u.y, "fall", 0.0, 0.0, UNIT_STATS[u.kind]["r"] if u.kind in UNIT_STATS else 6,
+             (95, 105, 135) if u.side == "player" else (140, 90, 80))
+
+# ---- cavalry safety ----
+def cavalry_safety(b, side, sq, foes, ratio, T):
+    # Horse that stands about gets run down. Near the enemy they charge, flank round spears, or ride clear.
+    cx, cy = squad_center(sq)
+    if cx is None:
+        return None
+    near = [f for f in foes if (f.x - cx) ** 2 + (f.y - cy) ** 2 < 230.0 ** 2]
+    if not near:
+        return None
+    alive = [u for u in sq["units"] if u.alive and u.state != "rout"]
+    frac = len(alive) / float(max(1, sq["start"]))
+    spears = sum(1 for f in near if f.kind == "Spearmen") / float(len(near))
+    if frac < 0.4 and len(near) > 2 * len(alive) and T >= 3:
+        return "RETREAT"
+    if sq["order"] in ("HOLD", "SHIELD WALL") or sq["order"] == "ADVANCE":
+        if spears >= 0.5:
+            return "FLANK" if T >= 5 else "ADVANCE"
+        return "CHARGE"
+    if sq["order"] == "CHARGE" and spears >= 0.6 and T >= 4:
+        return "FLANK"
+    return None
+
+def gate_steer(u, vx, vy, gates):
+    for (gx, y0, y1) in gates:
+        dxg = gx + 6 - u.x
+        if abs(dxg) < 130 and dxg * vx > 0 and not (y0 + 8 < u.y < y1 - 8):
+            ty = (y0 + y1) / 2.0
+            vy += clamp((ty - u.y) / 60.0, -1.0, 1.0) * 1.3
+            n = math.hypot(vx, vy) or 1.0
+            return vx / n, vy / n
+    return vx, vy
+
+# ---- formation layouts: every historical tactic has a shape you can see ----
+HIST = {
+    "Feigned Retreat": "Hastings 1066: a thin line seems ready to break while the horse wait out on the wings.",
+    "Hammer and Anvil": "Gaugamela: foot pin the enemy in the centre, a mass of cavalry waits on one flank.",
+    "Chevauchee / Fabian Delay": "Fabius vs Hannibal: a loose, spread-out order that refuses the big fight.",
+    "Double Envelopment": "Cannae 216 BC: the centre bows forward, both wings of horse close the ring.",
+    "Wagenburg": "Hussite war wagons: a wall of wagons with archers and spears inside.",
+    "Ambush from Dead Ground": "Teutoburg 9 AD: everyone packed tight on one flank, hidden, then they burst out.",
+    "Oblique Order": "Leuctra 371 BC: one strong wing steps forward, the other wing is held back.",
+    "Pincer Movement": "Zulu horns: the centre falls back while two horns reach forward to squeeze.",
+    "False Gap / Lure the Center": "A hole left in the centre draws them in; horse and bows wait behind it.",
+    "Rolling Flank": "Mongol style: groups of horse sweep round the flank one after another.",
+    "Defense in Depth": "Roman triple line: spears, then foot, then bows, with reserves far behind.",
+    "Counter-Charge": "Heavy horse massed behind the line, wedge-shaped, to answer their charge.",
+    "Skirmish Screen & Volley": "A thin screen of archers forward, the main line behind them.",
+    "Night / Dawn Surprise": "Dense assault columns that strike before the enemy has formed up.",
+    "Crossing the T / Funnel": "Archers curve into a crescent so every volley converges on one point.",
+}
+
+def g_rect(n, back0, lat_c, width, sx=18.0, sy=20.0):
+    per = max(1, int(width // sy) + 1)
+    out = []
+    for i in range(n):
+        r, c = divmod(i, per)
+        m = min(per, n - r * per)
+        out.append((back0 + r * sx, lat_c + (c - (m - 1) / 2.0) * sy))
+    return out
+
+def g_line(n, back, lat0, lat1, rows_gap=16.0):
+    per = max(1, int(abs(lat1 - lat0) // 15) + 1)
+    out = []
+    for i in range(n):
+        r, c = divmod(i, per)
+        m = min(per, n - r * per)
+        f = 0.5 if m == 1 else c / (m - 1.0)
+        out.append((back + r * rows_gap, lat0 + (lat1 - lat0) * f))
+    return out
+
+def g_arc(n, back, lat_c, rad, a_max, bow, rows_gap=16.0):
+    per = max(1, int(rad * 2 * a_max // 15) + 1)
+    out = []
+    for i in range(n):
+        r, c = divmod(i, per)
+        m = min(per, n - r * per)
+        f = 0.5 if m == 1 else c / (m - 1.0)
+        a = -a_max + 2 * a_max * f
+        out.append((back + bow * rad * (1 - math.cos(a)) + r * rows_gap, lat_c + rad * math.sin(a)))
+    return out
+
+def g_wedge(n, apex, lat_c, sp=17.0):
+    out, k = [], 0
+    while len(out) < n:
+        for j in range(2 * k + 1):
+            out.append((apex + k * sp * 0.9, lat_c + (j - k) * sp))
+        k += 1
+    return out[:n]
+
+def g_diag(n, b0, l0, b1, l1, rows_gap=16.0):
+    span = math.hypot(b1 - b0, l1 - l0)
+    per = max(1, int(span // 15) + 1)
+    out = []
+    for i in range(n):
+        r, c = divmod(i, per)
+        m = min(per, n - r * per)
+        f = 0.5 if m == 1 else c / (m - 1.0)
+        out.append((b0 + (b1 - b0) * f + r * rows_gap, l0 + (l1 - l0) * f))
+    return out
+
+def _split3(pts, n):
+    k = max(1, (n + 2) // 3)
+    return [pts[i:i + k] for i in range(0, n, k)]
+
+def layout_points(b, side, name, cnt):
+    # Returns {kind: [(back, lat), ...]} or None. back>0 is behind the front line, lat is sideways.
+    ni, ns, na, nc = cnt["Infantry"], cnt["Spearmen"], cnt["Archers"], cnt["Cavalry"]
+    nm = ni + ns
+    tx, ty = b["target"]
+    sg = 1 if (tx + ty + (1 if side == "enemy" else 0)) % 2 else -1
+    R = {}
+    mel = None
+    mode = "ends"
+    cav = []
+    arc = []
+    if name == "Feigned Retreat":
+        mel = g_rect(nm, 0, 0, 400, 16, 22)
+        arc = g_rect(na, 72, 0, 200)
+        cav = g_rect(nc // 2, 120, -215, 50) + g_rect(nc - nc // 2, 120, 215, 50)
+    elif name == "Hammer and Anvil":
+        mel = g_rect(nm, 0, 0, 360, 17, 20)
+        arc = g_rect(na, 64, 0, 240)
+        cav = g_rect(nc, 30, sg * 215, 80, 16, 18)
+    elif name == "Chevauchee / Fabian Delay":
+        mel = g_rect(nm, 0, 0, 440, 30, 36)
+        arc = g_rect(na, 95, 0, 320, 28, 34)
+        cav = g_rect(nc, 150, 0, 120, 26, 30)
+    elif name == "Double Envelopment":
+        mel = g_arc(nm, 0, 0, 290, 0.75, 1.0)
+        arc = g_rect(na, 100, 0, 200)
+        cav = g_rect(nc // 2, 50, -235, 40) + g_rect(nc - nc // 2, 50, 235, 40)
+    elif name == "Wagenburg":
+        mel = g_rect(nm, 12, 0, 280, 17, 20)
+        arc = g_rect(na, 78, 0, 230)
+        cav = g_rect(nc, 140, 0, 150)
+    elif name == "Ambush from Dead Ground":
+        mel = g_rect(nm, 40, sg * 190, 110, 16, 18)
+        arc = g_rect(na, 120, sg * 190, 100, 16, 18)
+        cav = g_rect(nc, 170, sg * 190, 90, 16, 18)
+    elif name == "Oblique Order":
+        mel = g_diag(nm, 105, -sg * 215, -30, sg * 215, 15)
+        arc = g_rect(na, 150, -sg * 180, 110)
+        cav = g_rect(nc, 40, sg * 195, 90, 16, 18)
+    elif name == "Pincer Movement":
+        mel = g_arc(nm, 10, 0, 300, 0.7, -1.0)
+        arc = g_rect(na, 55, 0, 170)
+        cav = g_rect(nc // 2, -100, -218, 40) + g_rect(nc - nc // 2, -100, 218, 40)
+        cav = [(c[0], c[1]) for c in cav]
+    elif name == "False Gap / Lure the Center":
+        half = (nm + 1) // 2
+        left = g_rect(half, 0, -150, 190)
+        right = g_rect(nm - half, 0, 150, 190)
+        mel = []
+        for i in range(nm):
+            mel.append(left.pop(0) if (i % 2 == 0 and left) or not right else right.pop(0))
+        arc = g_rect(na // 2, 66, -150, 130) + g_rect(na - na // 2, 66, 150, 130)
+        cav = g_rect(nc, 48, 0, 70, 16, 18)
+    elif name == "Rolling Flank":
+        mel = g_rect(nm, 0, 0, 380)
+        arc = g_rect(na, 64, 0, 200)
+        parts = _split3(list(range(nc)), nc)
+        for gi, ids in enumerate(parts):
+            cav += g_rect(len(ids), 10 + gi * 56, sg * 220, 40, 14, 18)
+    elif name == "Defense in Depth":
+        mode = "spears_front"
+        mel = g_rect(ns, 0, 0, 400, 16, 22) + g_rect(ni, 70, 0, 340, 16, 22)
+        arc = g_rect(na, 142, 0, 260)
+        cav = g_rect(nc, 215, 0, 130)
+    elif name == "Counter-Charge":
+        mel = g_rect(nm, 0, 0, 380, 16, 21)
+        cav = g_wedge(nc, 44, 0)
+        arc = g_rect(na, 110, 0, 260)
+    elif name == "Skirmish Screen & Volley":
+        arc = g_line(na, -48, -200, 200, 14)
+        mel = g_rect(nm, 64, 0, 360)
+        cav = g_rect(nc // 2, 100, -235, 50) + g_rect(nc - nc // 2, 100, 235, 50)
+    elif name == "Night / Dawn Surprise":
+        third = _split3(list(range(nm)), nm)
+        mel = []
+        for gi, ids in enumerate(third):
+            mel += g_rect(len(ids), -28, (gi - 1) * 150, 70, 16, 18)
+        arc = g_rect(na // 2, 40, -75, 70) + g_rect(na - na // 2, 40, 75, 70)
+        cav = g_rect(nc // 2, 0, -225, 50) + g_rect(nc - nc // 2, 0, 225, 50)
+    elif name == "Crossing the T / Funnel":
+        arc = g_arc(na, 6, 0, 270, 1.0, -1.0, 15)
+        mel = g_rect(nm, 8, 0, 130)
+        cav = g_rect(nc, 90, 0, 110)
+    else:
+        return None
+    # melee assignment
+    if mel is None:
+        mel = []
+    mel = mel[:nm]
+    while len(mel) < nm:
+        mel.append((20, 0))
+    if mode == "spears_front":
+        R["Spearmen"] = mel[:ns]
+        R["Infantry"] = mel[ns:]
+    else:
+        order = sorted(range(nm), key=lambda i: -abs(mel[i][1]))      # spears take the outer ends
+        sp_idx = set(order[:ns])
+        R["Spearmen"] = [mel[i] for i in range(nm) if i in sp_idx]
+        R["Infantry"] = [mel[i] for i in range(nm) if i not in sp_idx]
+        R["Spearmen"].sort(key=lambda p: p[0])
+        R["Infantry"].sort(key=lambda p: p[0])
+    R["Archers"] = arc[:na] + [(100, 0)] * max(0, na - len(arc))
+    R["Cavalry"] = cav[:nc] + [(150, 0)] * max(0, nc - len(cav))
+    return R
+
+def wagon_ring(b, side, rot=True):
+    d, fx, mid = _frame_of(side)
+    env = b["env"]
+    ws = []
+    for lat in range(-168, 169, 56):
+        ws.append((fx + d * 30, mid + lat, 14, 46))
+    for bk in (20, 76, 132):
+        for sgn in (-1, 1):
+            ws.append((fx - d * bk, mid + sgn * 188, 46, 14))
+    for (cx, cy, w, h) in ws:
+        _add(env, "wagon", cx - w / 2.0, cy - h / 2.0, w, h)
+        env["structs"][-1]["side"] = side
+
+def _frame_of(side):
+    d = 1 if side == "player" else -1
+    return d, (340.0 if side == "player" else WORLD_W - 340.0), WORLD_H / 2.0
+
+def layout_battle(b):
+    b["layout"] = {"player": None, "enemy": None}
+    if not F.get("layout", True):
+        return
+    for side in ("player", "enemy"):
+        name = b["tactic"].get(side)
+        if not name:
+            continue
+        us = {k: [u for u in b["units"] if u.side == side and u.kind == k and not u.support]
+              for k in UNIT_ORDER}
+        cnt = {k: len(v) for k, v in us.items()}
+        if sum(cnt.values()) < 6:
+            continue
+        pts = layout_points(b, side, name, cnt)
+        if pts is None:
+            continue
+        d, fx, mid = _frame_of(side)
+        keep = b.get("settle") and side == "player"
+        for k in UNIT_ORDER:
+            for u, (bk, lat) in zip(us[k], pts[k]):
+                if keep:
+                    bk = max(bk, 6.0)
+                hx = clamp(fx - d * bk, 24, WORLD_W - 24)
+                hy = clamp(mid + lat, 34, WORLD_H - 34)
+                u.home = (hx, hy)
+                u.x = hx - d * 170.0
+                u.y = hy
+                u.hold = None
+                u.flank = 60.0 if hy < mid else WORLD_H - 60.0
+        for k, sq in b["squads"][side].items():
+            alive = [u for u in sq["units"] if not u.support]
+            if not alive:
+                continue
+            ax = sum(u.home[0] for u in alive) / len(alive)
+            ay = sum(u.home[1] for u in alive) / len(alive)
+            sq["ax"], sq["ay"], sq["ax0"] = ax, ay, ax
+            for u in alive:
+                u.off = (u.home[0] - ax, u.home[1] - ay)
+        b["layout"][side] = name
+        if name == "Wagenburg":
+            wagon_ring(b, side)
+    if b["layout"]["player"]:
+        b["log"].append((0.0, "Formation: " + b["layout"]["player"]))
+
+def update_settle_heal(b, dt):
+    sb = b.get("settle")
+    if not sb or sb["type"] not in ("Village", "Supply Depot"):
+        return
+    b["sh_t2"] = b.get("sh_t2", 0.0) + dt
+    if b["sh_t2"] < 0.5:
+        return
+    k, b["sh_t2"] = b["sh_t2"], 0.0
+    pts = [(s["x"] + s["w"] / 2.0, s["y"] + s["h"] / 2.0) for s in b["env"]["structs"] if s.get("stl")]
+    if not pts:
+        return
+    rate = 0.8 * sb["level"] * k
+    for u in b["units"]:
+        if u.side == "player" and u.alive and not u.support and u.hp < u.maxhp:
+            for (px, py) in pts:
+                if (u.x - px) ** 2 + (u.y - py) ** 2 < 150.0 ** 2:
+                    u.hp = min(u.maxhp, u.hp + rate * (1.0 + u.maxhp / 100.0))
+                    break
+
+# ---- legion backup in battle ----
+def backup_pending_count(b):
+    return sum(len(p["ids"]) for p in b.get("backup", []))
+
+def check_backup(b, dt):
+    if b["over"] or b.get("headless") and not F.get("bk_headless", True):
+        return
+    b["bk_t"] = b.get("bk_t", 4.0) - dt
+    if b["bk_t"] > 0:
+        return
+    b["bk_t"] = 3.0
+    if b["t"] < DEPLOY_TIME + 12 or b.get("bk_calls", 0) >= 3 or b["fallen"]["player"] and not b["repl_done"]["player"]:
+        return
+    if b.get("backup") and any(p["left"] > 0 for p in b["backup"]):
+        return
+    if b["t"] - b.get("bk_last", -99.0) < 25.0:
+        return
+    mine, theirs = active_hp(b, "player"), max(1.0, active_hp(b, "enemy"))
+    weak = [sq for sq in b["squads"]["player"].values() if not sq["routed"]
+            and sum(1 for u in sq["units"] if u.alive) < 0.5 * sq["start"]]
+    ratio = mine / theirs
+    if ratio >= 0.78 and not (weak and ratio < 1.0):
+        return
+    req = "outnumbered" if ratio < 0.78 else "a squad is breaking"
+    b["bk_req"] = (b["t"], req)
+    got = dispatch_backup(b, req)
+    if not got:
+        b["bk_last"] = b["t"] - 12.0
+
+def dispatch_backup(b, req):
+    tx, ty = b["target"]
+    scn = b.get("scn")
+    busy = busy_ids()
+    inb = set()
+    for u in b["units"]:
+        if u.side == "player":
+            inb.update(u.sids)
+    cands = []
+    for L in legions:
+        if scn and scn.get("legion") == L["id"]:
+            continue
+        if L["mission"] not in (AUTO, "Defend Territory", "Escort / Reinforce"):
+            continue
+        if L["mission"] == AUTO and not L.get("ready"):
+            continue
+        if any(p["legion"] == L["id"] for p in b.get("backup", [])):
+            continue
+        ids = [i for i in legion_unit_ids(L) if i not in busy and i not in inb]
+        if len(ids) < 3:
+            continue
+        dist = abs(L["pos"][0] - tx) + abs(L["pos"][1] - ty)
+        eta = clamp(6.0 + 2.5 * dist, 6.0, 30.0)
+        cands.append((eta, L, ids))
+    if not cands:
+        return False
+    cands.sort(key=lambda c: c[0])
+    sent = 0
+    for eta, L, ids in cands[:2]:
+        ids = ids[:24]
+        b.setdefault("backup", []).append({"legion": L["id"], "name": L["name"], "ids": ids,
+                                           "left": eta, "eta": eta, "arrived": False})
+        b.setdefault("backup_ids", set()).update(ids)
+        L["pos"] = [tx, ty]
+        L["status"] = "Reinforcing " + b["name"]
+        L["done"] = L.get("done", 0) + 1
+        b["log"].append((b["t"], f"BACKUP requested ({req}): {L['name']} ({len(ids)}) arrives in {int(eta)}s"))
+        del b["log"][:-6]
+        sent += 1
+    if sent:
+        b["bk_calls"] = b.get("bk_calls", 0) + 1
+        b["bk_last"] = b["t"]
+        if not b.get("headless") and not mute_sim:
+            play_sound("horn_backup", 0.8)
+            notify("Backup requested! " + cands[0][1]["name"] + " is on the way.", 3.0)
+    return sent > 0
+
+def update_backup(b, dt):
+    for p in b.get("backup", []):
+        if p["arrived"]:
+            continue
+        p["left"] -= dt
+        if p["left"] <= 0:
+            p["arrived"] = True
+            spawn_backup(b, p)
+
+def spawn_backup(b, p):
+    recs = [by_id(i) for i in p["ids"]]
+    recs = [s for s in recs if s and s["inj"] < 70]
+    if not recs:
+        return
+    entries = entries_from(recs)
+    assign_kits(entries)
+    entries.sort(key=lambda r: -r["rank"])
+    hpm = b.get("hpm_p") or {k: 1.0 for k in army}
+    dmm = b.get("dmgm_p") or {k: 1.0 for k in army}
+    units = make_formation("player", entries, hpm, dmm)
+    sq_map = b["squads"]["player"]
+    n_new = 0
+    for i, u in enumerate(units):
+        sq = sq_map.get(u.kind)
+        if sq is not None and sq["routed"]:
+            continue
+        u.x = -10.0 - (i % 6) * 9.0
+        u.y = clamp(110 + (i * 37) % (WORLD_H - 220), 40, WORLD_H - 40)
+        u.state = "fight"
+        u.backup = True
+        if sq is None:
+            sq = {"kind": u.kind, "side": "player", "units": [], "order": "ADVANCE",
+                  "pending": None, "order_t": -99.0, "flash": 0.0, "shock": 0.0, "routed": False,
+                  "start": 0, "disc": float(u.disc), "form": u.kind != "Cavalry",
+                  "ax": 300.0, "ay": WORLD_H / 2.0, "ax0": 300.0, "speed": u.speed}
+            sq_map[u.kind] = sq
+        sq["units"].append(u)
+        sq["start"] += 1
+        u.sq = sq
+        u.off = (-20.0 - (i % 4) * 14.0, u.home[1] - sq["ay"])
+        b["units"].append(u)
+        n_new += 1
+        if not b.get("headless") and fx_on(b):
+            spawn_fx(b, u.x, u.y + 4, "dust", 1)
+    if n_new:
+        b["n_units"]["player"] += n_new
+        for k in b["start"]["player"]:
+            b["start"]["player"][k] += sum(e["weight"] for e in entries if e["kind"] == k)
+        b["log"].append((b["t"], f"{p['name']} arrives with {n_new} units!"))
+        del b["log"][:-6]
+        if not b.get("headless") and not mute_sim:
+            play_sound("horn_backup", 0.9)
+            notify(p["name"] + " has arrived to reinforce the line!", 3.0)
+
+# ---- drawing: weather, puddles, formation overlay, backup markers ----
+_tint_cache = {}
+
+def screen_tint(color, alpha):
+    try:
+        r = FIELD
+        s = _tint_cache.get((r.w, r.h))
+        if s is None:
+            s = pygame.Surface((r.w, r.h), pygame.SRCALPHA)
+            _tint_cache[(r.w, r.h)] = s
+        s.fill((color[0], color[1], color[2], int(clamp(alpha, 0, 255))))
+        canvas.blit(s, (r.x, r.y))
+    except Exception:
+        pass
+
+def ground_color(b):
+    base = (84, 112, 64)
+    m = b.get("mud", 0.0)
+    wx = b.get("weather")
+    if wx == "Snow":
+        k = 0.55
+        return (int(base[0] + (205 - base[0]) * k), int(base[1] + (210 - base[1]) * k), int(base[2] + (214 - base[2]) * k))
+    if m > 0:
+        k = min(0.75, m * 0.8)
+        return (int(base[0] + (104 - base[0]) * k), int(base[1] + (82 - base[1]) * k), int(base[2] + (54 - base[2]) * k))
+    return base
+
+def draw_puddles(b, low):
+    z = cam["zoom"]
+    for (px, py, pr) in b.get("puddles", ()):
+        sx, sy = w2s(px, py)
+        if sx < FIELD.left - 30 or sx > FIELD.right + 30 or sy < FIELD.top - 20 or sy > FIELD.bottom + 20:
+            continue
+        pygame.draw.ellipse(canvas, (70, 84, 92), (int(sx - pr * z), int(sy - pr * 0.45 * z), int(pr * 2 * z), max(2, int(pr * 0.9 * z))))
+        if not low:
+            pygame.draw.ellipse(canvas, (118, 138, 150), (int(sx - pr * z), int(sy - pr * 0.45 * z), int(pr * 2 * z), max(2, int(pr * 0.9 * z))), 1)
+
+def draw_weather(b):
+    wx = b.get("weather", "Clear")
+    if wx == "Clear":
+        return
+    t = b["t"]
+    low = settings["graphics"] == "LOW"
+    if wx == "Fog":
+        screen_tint((205, 210, 214), 95 if not low else 60)
+        if not low:
+            for i in range(9):
+                x = int((i * 137 + t * 14) % (FIELD.w + 160)) - 80
+                y = FIELD.top + 20 + (i * 83) % (FIELD.h - 40)
+                pygame.draw.ellipse(canvas, (214, 218, 220), (x, y, 150, 28), 1)
+    elif wx in ("Rain", "Storm"):
+        if wx == "Storm":
+            screen_tint((30, 34, 52), 70 if not low else 40)
+        n = (30 if low else 70) if wx == "Rain" else (45 if low else 120)
+        sp = 480 if wx == "Rain" else 700
+        for i in range(n):
+            x = int((i * 97 + t * (60 if wx == "Storm" else 20) + (t * sp * 0.2)) % FIELD.w)
+            y = FIELD.top + int((i * 53 + t * sp) % FIELD.h)
+            pygame.draw.line(canvas, (150, 172, 205), (x, y), (x - (7 if wx == "Storm" else 3), y + 11), 1)
+        if wx == "Storm" and b.get("wx_flash", 0) > 0.12:
+            screen_tint((255, 255, 255), 130)
+    elif wx == "Snow":
+        n = 40 if low else 90
+        for i in range(n):
+            x = int((i * 73 + t * 12 + 14 * math.sin(t * 0.8 + i)) % FIELD.w)
+            y = FIELD.top + int((i * 41 + t * 38) % FIELD.h)
+            pygame.draw.circle(canvas, (240, 244, 248), (x, y), 2 if i % 3 else 1)
+
+FORM_BOX = {"player": (110, 170, 255), "enemy": (240, 120, 100)}
+
+def overlay_visible(b):
+    m = settings.get("overlay", "DEPLOY")
+    if b.get("ov_toggle") is not None:
+        return b["ov_toggle"]
+    if m == "OFF":
+        return False
+    if m == "ALWAYS":
+        return True
+    return b["t"] < DEPLOY_TIME + 14.0
+
+def draw_formation_overlay(b):
+    if not overlay_visible(b):
+        return
+    z = cam["zoom"]
+    for side in ("player", "enemy"):
+        name = (b.get("layout") or {}).get(side)
+        col = FORM_BOX[side]
+        minx, miny, maxx, maxy = 9e9, 9e9, -9e9, -9e9
+        for kind, sq in b["squads"][side].items():
+            us = [u for u in sq["units"] if u.alive and u.state != "rout"]
+            if not us:
+                continue
+            x0 = min(u.x for u in us) - 10
+            x1 = max(u.x for u in us) + 10
+            y0 = min(u.y for u in us) - 12
+            y1 = max(u.y for u in us) + 10
+            minx, miny, maxx, maxy = min(minx, x0), min(miny, y0), max(maxx, x1), max(maxy, y1)
+            sx0, sy0 = w2s(x0, y0)
+            sx1, sy1 = w2s(x1, y1)
+            r = pygame.Rect(int(sx0), int(sy0), max(4, int(sx1 - sx0)), max(4, int(sy1 - sy0)))
+            for k in range(0, r.w, 8):
+                pygame.draw.line(canvas, col, (r.x + k, r.y), (r.x + min(k + 4, r.w), r.y), 1)
+                pygame.draw.line(canvas, col, (r.x + k, r.bottom), (r.x + min(k + 4, r.w), r.bottom), 1)
+            for k in range(0, r.h, 8):
+                pygame.draw.line(canvas, col, (r.x, r.y + k), (r.x, r.y + min(k + 4, r.h)), 1)
+                pygame.draw.line(canvas, col, (r.right, r.y + k), (r.right, r.y + min(k + 4, r.h)), 1)
+            draw_text(f"{kind[:3].upper()} {len(us)}", r.x + 2, r.y - 11, col, TINY)
+        if name and maxx > 0:
+            sx, sy = w2s((minx + maxx) / 2.0, miny)
+            label = name.upper()
+            draw_text(label, int(sx) - len(label) * 3, max(FIELD.top + 2, int(sy) - 26 - (0 if side == "player" else 0)), col, SMALL)
+
+def draw_backup_markers(b):
+    t = b["t"]
+    for p in b.get("backup", ()):
+        if p["arrived"]:
+            continue
+        pulse = 4 + int(3 * math.sin(t * 6))
+        y = FIELD.top + 60
+        pygame.draw.polygon(canvas, (255, 214, 90), [(FIELD.left + 6, y - 14), (FIELD.left + 34 + pulse, y), (FIELD.left + 6, y + 14)])
+        draw_text(f"{p['name']} {int(p['left'])}s", FIELD.left + 40, y - 8, (255, 230, 150), TINY)
+        y += 0
+    if b.get("bk_req") and t - b["bk_req"][0] < 6.0:
+        draw_text("REQUESTING BACKUP (" + b["bk_req"][1] + ")", FIELD.left + 300, FIELD.top + 6, (255, 220, 120), SMALL)
+
+# -------------------- 0.5.5: RECRUITING OFFICE, COMMAND POST, SHIRT COLOURS, NUMBER PAD ------------
+
+SHIRT_COLORS = [("Default", None), ("Red", (200, 60, 55)), ("Orange", (224, 134, 48)),
+                ("Yellow", (228, 205, 70)), ("Lime", (140, 200, 70)), ("Green", (60, 150, 80)),
+                ("Teal", (50, 160, 160)), ("Sky", (90, 170, 230)), ("Blue", (60, 95, 200)),
+                ("Purple", (130, 80, 190)), ("Pink", (225, 120, 170)), ("White", (235, 235, 230)),
+                ("Black", (50, 50, 56)), ("Brown", (130, 92, 60))]
+team_colors = {"sec": 0, "grd": 0, "leg": 0}
+recruit_targets = {"Infantry": 0, "Archers": 0, "Spearmen": 0, "Cavalry": 0}
+duty_targets = {}
+numpad = None
+_ro_t = [0.0]
+_cp_t = [0.0]
+_ro_acc = [0, 0.0]
+
+def shirt_rgb(idx):
+    try:
+        return SHIRT_COLORS[int(idx)][1]
+    except Exception:
+        return None
+
+def duty_tint(duty):
+    # Shirt colour for a soldier on this duty (None = the normal army blue).
+    try:
+        if duty.startswith("leg:"):
+            L = legion_by_id(int(duty[4:]))
+            idx = L.get("color") if L and L.get("color") else team_colors["leg"]
+        elif duty.startswith("grd"):
+            idx = team_colors["grd"]
+        elif duty.startswith("esc") or duty.startswith("sec"):
+            idx = team_colors["sec"]
+        else:
+            return None
+        return shirt_rgb(idx)
+    except Exception:
+        return None
+
+def recruit_quiet(unit, amount):
+    info = RECRUIT[unit]
+    gold, food = info["cost"]
+    if not recruit_unlocked(unit) or capacity_left() <= 0 or available_population() <= 0:
+        return 0
+    n = min(amount, available_population(), capacity_left(),
+            (resources["Gold"] - 20) // gold, (resources["Food"] - 30) // food)
+    if n <= 0:
+        return 0
+    resources["Gold"] -= gold * n
+    resources["Food"] -= food * n
+    add_soldiers(unit, 1, n)
+    return n
+
+def recruit_office_tick(dt):
+    lv = blevels["Recruiting Office"]
+    if lv <= 0:
+        return
+    _ro_t[0] += dt
+    if _ro_t[0] < max(3.0, 12.0 - 3.0 * lv):
+        return
+    _ro_t[0] = 0.0
+    got = 0
+    for kind in UNIT_ORDER:
+        want = recruit_targets.get(kind, 0)
+        if want > 0 and army[kind] < want:
+            got += recruit_quiet(kind, min(2 * lv, want - army[kind]))
+    if got:
+        _ro_acc[0] += got
+        play_sound("recruit", 0.35)
+        if _ro_acc[0] >= 10 or year_timer - _ro_acc[1] > 30 or _ro_acc[1] > year_timer:
+            log_event(f"Recruiting Office signed up {_ro_acc[0]} soldiers to keep the army at strength.")
+            _ro_acc[0] = 0
+            _ro_acc[1] = year_timer
+
+def duty_target_mode(duty):
+    return "legion" if duty.startswith("leg:") else "guard"
+
+def duty_target_valid(duty):
+    if duty.startswith("leg:"):
+        return legion_by_id(int(duty[4:])) is not None
+    if duty.startswith("grd:"):
+        try:
+            x, y = [int(v) for v in duty[4:].split(",")]
+            return territories[y][x]["owner"] == 1
+        except Exception:
+            return False
+    return False
+
+def command_post_tick(dt):
+    for d in [d for d in duty_targets if not duty_target_valid(d)]:
+        del duty_targets[d]
+    lv = blevels["Command Post"]
+    if lv <= 0 or not duty_targets:
+        return
+    _cp_t[0] += dt
+    if _cp_t[0] < max(4.0, 14.0 - 3.0 * lv):
+        return
+    _cp_t[0] = 0.0
+    sent = 0
+    for duty, want in list(duty_targets.items()):
+        have = duty_count(duty)
+        if have >= want or reserve_count() <= 3:
+            continue
+        n = min(2 * lv, want - have, reserve_count() - 3)
+        sent += assign_duty(duty, n, duty_target_mode(duty))
+    if sent:
+        play_sound("click", 0.3)
+
+def duty_target_text(duty):
+    v = duty_targets.get(duty, 0)
+    return f"KEEP {v}" if v else "KEEP: -"
+
+def play_click(key):
+    if not audio["ready"]:
+        init_audio()
+    if not key.startswith("NP_") or key in ("NP_OK", "NP_CANCEL"):
+        play_sound("click", 0.25)
+    return False
+
+# ---- number pad popup ----
+def open_numpad(title, kind, arg, cur=0, mx=999):
+    global numpad
+    numpad = {"title": title, "kind": kind, "arg": arg, "val": str(cur) if cur else "", "max": mx}
+
+def draw_numpad():
+    r = pygame.Rect(320, 120, 320, 400)
+    blockers.append(pygame.Rect(0, 0, LOGICAL_W, LOGICAL_H))
+    pygame.draw.rect(canvas, (20, 22, 18), r, border_radius=10)
+    pygame.draw.rect(canvas, COLORS["gold"], r, 3, border_radius=10)
+    draw_text(numpad["title"], r.x + 14, r.y + 10, COLORS["gold"], SMALL)
+    draw_text("Type a number. 0 turns it off.", r.x + 14, r.y + 34, COLORS["grey"], TINY)
+    pygame.draw.rect(canvas, (50, 54, 46), (r.x + 20, r.y + 58, 280, 44), border_radius=6)
+    draw_text(numpad["val"] or "0", r.x + 34, r.y + 66, COLORS["white"], FONT)
+    for i in range(9):
+        button(f"NP_{i + 1}", str(i + 1), r.x + 20 + (i % 3) * 96, r.y + 114 + (i // 3) * 52, 88, 44, f=FONT)
+    button("NP_DEL", "DEL", r.x + 20, r.y + 270, 88, 44, (110, 70, 50), SMALL)
+    button("NP_0", "0", r.x + 116, r.y + 270, 88, 44, f=FONT)
+    button("NP_OK", "OK", r.x + 212, r.y + 270, 88, 44, COLORS["green"], SMALL)
+    button("NP_CANCEL", "CANCEL", r.x + 20, r.y + 330, 280, 40, (120, 60, 50), SMALL)
+
+def numpad_apply(kind, arg, v):
+    if kind == "recruit":
+        recruit_targets[arg] = v
+        if blevels["Recruiting Office"] <= 0 and v:
+            notify("Target saved. Build a Recruiting Office to start hiring.", 4.0)
+        else:
+            notify(f"{arg}: the office will keep {v} in the army." if v else f"{arg}: auto-recruiting off.", 3.0)
+    elif kind == "duty":
+        if v:
+            duty_targets[arg] = v
+        else:
+            duty_targets.pop(arg, None)
+        if blevels["Command Post"] <= 0 and v:
+            notify("Target saved. Build a Command Post to keep units posted.", 4.0)
+
+def numpad_button(key):
+    global numpad
+    if key.startswith("AUTOREC_"):
+        k = key[8:]
+        open_numpad(f"KEEP THIS MANY {k.upper()}", "recruit", k, recruit_targets.get(k, 0), 9999)
+    elif key.startswith("DT_GRD_"):
+        _, _, x, y = key.split("_")
+        d = tile_key("grd", int(x), int(y))
+        open_numpad("GUARDS TO KEEP POSTED HERE", "duty", d, duty_targets.get(d, 0), 200)
+    elif key == "DT_LEG":
+        if sel_legion:
+            d = "leg:%d" % sel_legion
+            open_numpad("SOLDIERS TO KEEP IN THIS LEGION", "duty", d, duty_targets.get(d, 0), 200)
+    elif numpad is not None and key.startswith("NP_"):
+        if key == "NP_CANCEL":
+            numpad = None
+        elif key == "NP_DEL":
+            numpad["val"] = numpad["val"][:-1]
+        elif key == "NP_OK":
+            v = int(numpad["val"] or "0")
+            numpad_apply(numpad["kind"], numpad["arg"], int(clamp(v, 0, numpad["max"])))
+            numpad = None
+        else:
+            if len(numpad["val"]) < 4:
+                numpad["val"] = (numpad["val"] + key[3:]).lstrip("0")
+    elif key.startswith("TC_"):
+        _, grp, i = key.split("_")
+        if grp == "leg":
+            L = legion_by_id(sel_legion) if sel_legion else None
+            if L is not None:
+                L["color"] = int(i)
+        else:
+            team_colors[grp] = int(i)
+    else:
+        return False
+    return True
+
+def draw_swatches(grp, x, y, cur, label, cols=14):
+    draw_text(label, x, y - 18, COLORS["gold"], TINY)
+    for i, (nm, rgb) in enumerate(SHIRT_COLORS):
+        r = pygame.Rect(x + (i % cols) * 27, y + (i // cols) * 27, 24, 24)
+        if rgb is None:
+            pygame.draw.rect(canvas, COLORS["player"], r)
+            pygame.draw.line(canvas, (20, 20, 20), (r.x, r.bottom), (r.right, r.y), 2)
+        else:
+            pygame.draw.rect(canvas, rgb, r)
+        pygame.draw.rect(canvas, COLORS["white"] if i == cur else (20, 20, 20), r, 3 if i == cur else 1)
+        buttons[f"TC_{grp}_{i}"] = r
+    if cols >= 14:
+        draw_text("Shirt: " + SHIRT_COLORS[cur][0], x + 14 * 27 + 4, y + 5, COLORS["white"], TINY)
+    else:
+        draw_text(SHIRT_COLORS[cur][0], x + 200, y - 18, COLORS["white"], TINY)
+
+# -------------------- DRAW: COMMON --------------------------
+
+NAV_ITEMS = [("NAV_KINGDOM", "KINGDOM"), ("NAV_RECRUIT", "RECRUIT"),
+             ("NAV_ARMORY", "ARMORY"), ("NAV_TECH", "RESEARCH"),
+             ("NAV_MAP", "WORLD MAP"), ("NAV_ECON", "TREASURY"), ("NAV_ARMY", "ARMY")]
+
+def draw_topbar():
+    pygame.draw.rect(canvas, COLORS["panel"], (0, 0, LOGICAL_W, 52))
+    for i, (key, label) in enumerate(NAV_ITEMS):
+        active = {"NAV_KINGDOM": "KINGDOM", "NAV_RECRUIT": "RECRUIT",
+                  "NAV_ARMORY": "ARMORY", "NAV_TECH": "TECH",
+                  "NAV_MAP": "MAP", "NAV_ECON": "ECON", "NAV_ARMY": "ARMY"}[key] in (state, "ARMY" if state == "BATTLE" else "")
+        button(key, label, 8 + i * 100, 7, 96, 38,
+               COLORS["green"] if active else COLORS["panel2"])
+    button("NAV_MENU", "MENU", 890, 7, 62, 38, COLORS["panel2"])
+    button("NAV_HELP", "?", 858, 7, 28, 38, COLORS["blue"])
+    draw_text(f"G {resources['Gold']}  F {resources['Food']}", 712, 10, COLORS["white"], SMALL)
+    draw_text(f"W {resources['Wood']}  S {resources['Stone']}", 712, 30, COLORS["white"], TINY)
+    draw_text(f"Y{year}", 822, 17, COLORS["gold"], SMALL)
+
+def draw_notice():
+    if message_timer > 0:
+        x, y = (200, 108) if state == "BATTLE" else (340, 564)
+        pygame.draw.rect(canvas, (25, 25, 22), (x, y, 600, 26), border_radius=6)
+        draw_text(message[:95], x + 10, y + 7, COLORS["gold"], TINY)
+
+# -------------------- DRAW: KINGDOM -------------------------
+
+CAT_COLORS = {"Residential": (169, 112, 70), "Agriculture": (174, 155, 75),
+              "Military": (135, 75, 60), "Industry": (105, 110, 118),
+              "Defense": (120, 120, 125), "Administration": (140, 110, 150)}
+
+def building_color(kind):
+    special = {"Keep": (155, 145, 125), "Armory": (100, 115, 135),
+               "Master Armory": (125, 105, 145)}
+    if kind in special:
+        return special[kind]
+    return CAT_COLORS.get(BUILDINGS.get(kind, {}).get("cat"), COLORS["grey"])
+
+def tile_rect(x, y):
+    return pygame.Rect(TILE_GX + x * TILE_PX, TILE_GY + y * TILE_PY, TILE_W, TILE_H)
+
+def building_abbr(kind):
+    words = kind.split()
+    return "".join(w[0] for w in words) if len(words) > 1 else kind[:2].upper()
+
+def _poly(pts, col, edge=(30, 28, 24)):
+    pygame.draw.polygon(canvas, col, pts)
+    pygame.draw.polygon(canvas, edge, pts, 1)
+
+def draw_building_icon(kind, r, col):
+    # Each building type gets its own silhouette so the settlement reads at a glance.
+    cx, cy = r.centerx, r.centery
+    x0, x1, y0, y1 = r.x + 8, r.right - 8, r.y + 7, r.bottom - 8
+    dark = shade(col, 0.6)
+    light = shade(col, 1.25)
+    edge = (30, 28, 24)
+    R = pygame.draw.rect
+    if kind in ("House", "Manor"):
+        big = kind == "Manor"
+        R(canvas, col, (x0 + 3, cy - 2, x1 - x0 - 6, y1 - cy + 2))
+        _poly([(x0, cy - 1), (cx, y0 - (1 if big else 0)), (x1, cy - 1)], (150, 70, 55))
+        R(canvas, dark, (cx - 3, y1 - 9, 6, 9))
+        if big:
+            R(canvas, light, (x0 + 6, cy + 2, 6, 6))
+            R(canvas, light, (x1 - 12, cy + 2, 6, 6))
+            R(canvas, dark, (x1 - 10, y0 - 1, 4, 8))
+    elif kind in ("Farm", "Granary"):
+        if kind == "Farm":
+            for k in range(4):
+                R(canvas, (170 + k * 8, 150, 60), (x0, y0 + 2 + k * 8, x1 - x0, 5))
+            R(canvas, (130, 70, 50), (x1 - 10, y0, 10, 9))
+        else:
+            R(canvas, col, (cx - 9, cy - 4, 18, y1 - cy + 4))
+            pygame.draw.ellipse(canvas, light, (cx - 9, cy - 10, 18, 12))
+            pygame.draw.ellipse(canvas, edge, (cx - 9, cy - 10, 18, 12), 1)
+    elif kind in ("Barracks", "Muster Yard", "Town Garrison", "Royal Drill Hall"):
+        R(canvas, col, (x0, cy - 3, x1 - x0, y1 - cy + 3))
+        R(canvas, dark, (x0, cy - 5, x1 - x0, 4))
+        pygame.draw.line(canvas, edge, (x0 + 4, y0 + 1), (x0 + 4, cy - 5), 2)
+        _poly([(x0 + 4, y0 + 1), (x0 + 14, y0 + 4), (x0 + 4, y0 + 7)], (200, 60, 50))
+        if kind != "Barracks":
+            for k in range(1 + (kind == "Royal Drill Hall") + (kind == "Town Garrison")):
+                pygame.draw.line(canvas, light, (x0 + 14 + k * 8, y1 - 2), (x0 + 22 + k * 8, cy), 2)
+    elif kind in ("Stables", "Archery Range"):
+        if kind == "Stables":
+            _poly([(x0, cy), (cx, y0), (x1, cy)], (140, 100, 60))
+            R(canvas, col, (x0 + 2, cy, x1 - x0 - 4, y1 - cy))
+            R(canvas, dark, (cx - 5, cy + 3, 10, y1 - cy - 3))
+            pygame.draw.line(canvas, edge, (cx, cy + 3), (cx, y1), 1)
+        else:
+            for k in range(3):
+                pygame.draw.circle(canvas, (235, 225, 200) if k % 2 == 0 else (200, 70, 60),
+                                   (cx + 6, cy), 12 - k * 4)
+            pygame.draw.line(canvas, (230, 230, 210), (x0, y1 - 3), (cx + 5, cy), 1)
+            _poly([(x0, y1 - 6), (x0 + 5, y1 - 3), (x0, y1)], light)
+    elif kind in ("Workshop", "Blacksmith", "Bronze Foundry", "Bloomery", "Pattern Forge",
+                  "Finery Forge", "Blast Furnace", "Fletcher", "Bowyer Guild"):
+        R(canvas, col, (x0, cy - 1, x1 - x0, y1 - cy + 1))
+        if kind in ("Bloomery", "Blast Furnace", "Finery Forge", "Pattern Forge", "Bronze Foundry"):
+            R(canvas, dark, (cx - 4, y0, 8, cy - y0))
+            tall = 1 if kind == "Blast Furnace" else 0
+            pygame.draw.circle(canvas, (255, 150 + 30 * tall, 60), (cx, y0 + 1), 3 + tall)
+            R(canvas, (255, 140, 50), (x0 + 4, cy + 3, 8, 6))
+        elif kind == "Blacksmith":
+            R(canvas, (60, 60, 66), (cx - 8, cy - 5, 16, 5))
+            R(canvas, (60, 60, 66), (cx - 3, cy, 6, 6))
+        elif kind in ("Fletcher", "Bowyer Guild"):
+            pygame.draw.arc(canvas, (210, 190, 140), (cx - 9, y0, 18, 22), -1.4, 1.4, 2)
+            pygame.draw.line(canvas, (230, 230, 210), (cx - 9, y0 + 11), (cx + 9, y0 + 11), 1)
+        else:
+            pygame.draw.circle(canvas, light, (cx, cy + 2), 7, 2)
+            R(canvas, dark, (x0, cy - 5, x1 - x0, 4))
+    elif kind in ("Armory", "Master Armory"):
+        R(canvas, col, (x0, cy - 4, x1 - x0, y1 - cy + 4))
+        pygame.draw.circle(canvas, light, (cx, cy + 2), 8)
+        pygame.draw.circle(canvas, edge, (cx, cy + 2), 8, 1)
+        pygame.draw.line(canvas, edge, (cx - 5, cy - 3), (cx + 5, cy + 7), 2)
+        pygame.draw.line(canvas, edge, (cx + 5, cy - 3), (cx - 5, cy + 7), 2)
+        if kind == "Master Armory":
+            _poly([(cx - 5, y0 + 2), (cx, y0 - 2), (cx + 5, y0 + 2)], COLORS["gold"])
+    elif kind in ("Watchtower", "Gatehouse", "Walls"):
+        if kind == "Watchtower":
+            R(canvas, col, (cx - 6, y0 + 4, 12, y1 - y0 - 4))
+            for k in range(3):
+                R(canvas, dark, (cx - 7 + k * 5, y0, 4, 5))
+        elif kind == "Gatehouse":
+            R(canvas, col, (x0, y0 + 4, 10, y1 - y0 - 4))
+            R(canvas, col, (x1 - 10, y0 + 4, 10, y1 - y0 - 4))
+            R(canvas, col, (x0, y0 + 4, x1 - x0, 8))
+            R(canvas, (25, 22, 20), (cx - 5, y0 + 12, 10, y1 - y0 - 12))
+        else:
+            for k in range(3):
+                for m in range(2):
+                    R(canvas, col if (k + m) % 2 else dark,
+                      (x0 + k * ((x1 - x0) // 3), cy - 6 + m * 8, (x1 - x0) // 3 - 1, 7))
+            for k in range(4):
+                R(canvas, dark, (x0 + k * ((x1 - x0) // 4), cy - 11, 5, 5))
+    elif kind == "Hospital":
+        R(canvas, (214, 214, 206), (x0, cy - 5, x1 - x0, y1 - cy + 5))
+        R(canvas, (200, 50, 50), (cx - 2, cy - 2, 4, 12))
+        R(canvas, (200, 50, 50), (cx - 6, cy + 2, 12, 4))
+        _poly([(x0 - 1, cy - 5), (cx, y0), (x1 + 1, cy - 5)], (170, 170, 176))
+    elif kind == "Tavern":
+        R(canvas, (140, 98, 62), (x0, cy - 3, x1 - x0, y1 - cy + 3))
+        _poly([(x0 - 1, cy - 3), (cx, y0 + 1), (x1 + 1, cy - 3)], (110, 60, 46))
+        R(canvas, (240, 200, 90), (x0 + 4, cy + 1, 5, 5))
+        R(canvas, (220, 190, 60), (x1 - 12, cy + 2, 6, 7))
+        R(canvas, (250, 250, 240), (x1 - 12, cy + 1, 6, 2))
+    elif kind in ("Lumber Camp", "Mine", "Training Grounds"):
+        if kind == "Lumber Camp":
+            for k in range(3):
+                pygame.draw.ellipse(canvas, (150, 105, 62), (x0 + k * 9, y1 - 11, 14, 10))
+                pygame.draw.ellipse(canvas, (200, 160, 110), (x0 + k * 9 + 8, y1 - 10, 5, 8))
+            for k in range(2):
+                pygame.draw.ellipse(canvas, (150, 105, 62), (x0 + 5 + k * 9, y1 - 20, 14, 10))
+            pygame.draw.line(canvas, (90, 60, 35), (x1 - 4, y0 + 2), (x1 - 12, cy + 2), 2)
+            _poly([(x1 - 14, y0 + 1), (x1 - 4, y0 + 1), (x1 - 8, y0 + 8)], (190, 190, 195))
+        elif kind == "Mine":
+            _poly([(x0, y1), (x0 + 4, cy - 4), (x1 - 4, cy - 4), (x1, y1)], (110, 105, 100))
+            R(canvas, (30, 28, 26), (cx - 8, cy, 16, y1 - cy))
+            R(canvas, (140, 100, 60), (cx - 10, cy - 2, 3, y1 - cy + 2))
+            R(canvas, (140, 100, 60), (cx + 7, cy - 2, 3, y1 - cy + 2))
+            R(canvas, (140, 100, 60), (cx - 10, cy - 4, 20, 3))
+            pygame.draw.circle(canvas, (200, 180, 90), (x1 - 3, y0 + 4), 3)
+        else:
+            R(canvas, (120, 85, 50), (cx - 2, y0 + 4, 4, y1 - y0 - 4))
+            pygame.draw.circle(canvas, (200, 170, 110), (cx, y0 + 7), 5)
+            R(canvas, (200, 170, 110), (cx - 9, y0 + 12, 18, 4))
+            pygame.draw.line(canvas, (225, 225, 230), (x0, y1 - 2), (x0 + 12, cy + 2), 2)
+            pygame.draw.line(canvas, (225, 225, 230), (x1, y1 - 2), (x1 - 12, cy + 2), 2)
+    elif kind in ("Recruiting Office", "Command Post"):
+        R(canvas, (170, 140, 96), (x0 + 2, cy - 2, x1 - x0 - 4, y1 - cy + 2))
+        _poly([(x0 - 1, cy - 2), (cx, y0 + 3), (x1 + 1, cy - 2)], (200, 70, 60) if kind == "Recruiting Office" else (70, 110, 190))
+        pygame.draw.line(canvas, (230, 230, 220), (cx, y0 + 3), (cx, y0 - 5), 2)
+        _poly([(cx, y0 - 5), (cx + 9, y0 - 2), (cx, y0 + 1)], COLORS["gold"])
+        R(canvas, dark, (cx - 3, cy + 3, 6, y1 - cy - 3))
+    elif kind == "Trade Post":
+        R(canvas, (150, 112, 70), (x0, cy + 2, x1 - x0, y1 - cy - 2))
+        for k in range(4):
+            R(canvas, (200, 70, 60) if k % 2 == 0 else (235, 225, 200),
+              (x0 + k * ((x1 - x0) // 4), cy - 4, (x1 - x0) // 4 + 1, 6))
+        pygame.draw.circle(canvas, COLORS["gold"], (cx, y1 - 5), 3)
+        R(canvas, dark, (x0 + 2, y0 + 2, 3, 10))
+    elif kind in ("Town Hall", "Market", "Keep"):
+        if kind == "Keep":
+            R(canvas, col, (x0 + 6, cy - 6, x1 - x0 - 12, y1 - cy + 6))
+            for ox in (x0, x1 - 10):
+                R(canvas, dark, (ox, y0 + 4, 10, y1 - y0 - 4))
+                R(canvas, col, (ox - 1, y0 + 1, 3, 4))
+                R(canvas, col, (ox + 4, y0 + 1, 3, 4))
+            pygame.draw.line(canvas, edge, (cx, y0 - 1), (cx, cy - 6), 2)
+            _poly([(cx, y0 - 1), (cx + 10, y0 + 2), (cx, y0 + 5)], COLORS["gold"])
+        elif kind == "Town Hall":
+            R(canvas, col, (x0, cy - 2, x1 - x0, y1 - cy + 2))
+            _poly([(x0 - 1, cy - 2), (cx, y0), (x1 + 1, cy - 2)], light)
+            for k in range(3):
+                R(canvas, dark, (x0 + 3 + k * 9, cy + 1, 4, y1 - cy - 1))
+        else:
+            for k in range(4):
+                R(canvas, (210, 80, 70) if k % 2 == 0 else (235, 225, 200),
+                  (x0 + k * ((x1 - x0) // 4), cy - 6, (x1 - x0) // 4 + 1, 7))
+            R(canvas, dark, (x0 + 2, cy + 1, 3, y1 - cy - 1))
+            R(canvas, dark, (x1 - 5, cy + 1, 3, y1 - cy - 1))
+            pygame.draw.circle(canvas, COLORS["gold"], (cx, cy + 8), 4)
+    else:
+        R(canvas, col, (x0, y0, x1 - x0, y1 - y0))
+
+def draw_tile_building(r, t):
+    kind = t["kind"]
+    building = t["build_left"] > 0
+    color = building_color(kind)
+    pygame.draw.rect(canvas, shade(COLORS["darkgrass"], 1.15), r.inflate(-4, -4), border_radius=4)
+    if building:
+        pygame.draw.rect(canvas, (95, 85, 65), r.inflate(-12, -10), border_radius=4)
+        pygame.draw.line(canvas, (150, 120, 80), (r.x + 10, r.bottom - 12), (r.right - 10, r.y + 10), 3)
+        pygame.draw.line(canvas, (150, 120, 80), (r.x + 10, r.y + 10), (r.right - 10, r.bottom - 12), 3)
+    else:
+        draw_building_icon(kind, r, color)
+        if t["condition"] < 30:
+            pygame.draw.rect(canvas, (190, 80, 60), r.inflate(-4, -4), 2, border_radius=4)
+    draw_text(building_abbr(kind), r.x + 3, r.y + 2, COLORS["white"], TINY)
+    if building or t["upgrade_left"] > 0:
+        total = t["build_total"] if building else t["upgrade_total"]
+        left = t["build_left"] if building else t["upgrade_left"]
+        frac = clamp(1 - left / max(1.0, total), 0, 1)
+        bar = pygame.Rect(r.x + 6, r.bottom - 9, r.w - 12, 5)
+        pygame.draw.rect(canvas, (20, 20, 18), bar)
+        pygame.draw.rect(canvas, COLORS["gold"] if building else COLORS["blue"],
+                         (bar.x, bar.y, int(bar.w * frac), bar.h))
+    elif t["level"] > 1:
+        draw_text("L" + str(t["level"]), r.right - 20, r.y + 3, COLORS["gold"], TINY)
+
+def dropdown_rect(x, y):
+    w, h = 262, 258
+    r = pygame.Rect(TILE_GX + x * TILE_PX + TILE_W + 6, TILE_GY + y * TILE_PY, w, h)
+    if r.right > LOGICAL_W - 4:
+        r.x = TILE_GX + x * TILE_PX - w - 6
+    r.y = int(clamp(r.y, 56, LOGICAL_H - h - 8))
+    return r
+
+def draw_dropdown_empty(x, y, r):
+    global dd_scroll
+    panel(r, (30, 30, 25))
+    pygame.draw.rect(canvas, COLORS["gold"], r, 2, border_radius=8)
+    draw_text(f"Tile ({x + 1}, {y + 1}) - Empty", r.x + 8, r.y + 8, COLORS["gold"], TINY)
+    button("DD_UP", "UP", r.right - 110, r.y + 4, 34, 22, f=TINY)
+    button("DD_DN", "DN", r.right - 72, r.y + 4, 34, 22, f=TINY)
+    button("DD_CLOSE", "X", r.right - 34, r.y + 4, 28, 22, COLORS["red"], f=TINY)
+    draw_text("Choose construction", r.x + 8, r.y + 28, COLORS["white"], TINY)
+    for i, cat in enumerate(CATEGORIES):
+        button("DD_CAT_" + str(i), CAT_SHORT[cat], r.x + 6 + i * 42, r.y + 44, 40, 22,
+               COLORS["green"] if i == dd_cat else COLORS["panel2"], TINY)
+    kinds = [k for k, v in BUILDINGS.items() if v["cat"] == CATEGORIES[dd_cat]]
+    dd_scroll = int(clamp(dd_scroll, 0, max(0, len(kinds) - 5)))
+    for i, kind in enumerate(kinds[dd_scroll:dd_scroll + 5]):
+        ry = r.y + 72 + i * 36
+        info = BUILDINGS[kind]
+        draw_text(kind, r.x + 8, ry, COLORS["white"], SMALL)
+        draw_text(cost_text(info["cost"])[:34], r.x + 8, ry + 17, COLORS["grey"], TINY)
+        limited = "limit" in info and count_kind(kind) >= info["limit"]
+        ok = can_pay(info["cost"]) and not limited
+        button("CONSTRUCT_" + kind, "MAX" if limited else "BUILD",
+               r.right - 64, ry + 2, 56, 28,
+               COLORS["green"] if ok else (90, 60, 50), TINY)
+    if len(kinds) > 5:
+        draw_text(f"{dd_scroll + 1}-{min(len(kinds), dd_scroll + 5)} of {len(kinds)}",
+                  r.x + 8, r.bottom - 16, COLORS["grey"], TINY)
+
+def draw_dropdown_building(x, y, r):
+    t = settlement[y][x]
+    kind = t["kind"]
+    info = BUILDINGS.get(kind)
+    panel(r, (30, 30, 25))
+    pygame.draw.rect(canvas, COLORS["gold"], r, 2, border_radius=8)
+    draw_text(f"{kind}  (Lv {t['level']})", r.x + 8, r.y + 6, COLORS["gold"], SMALL)
+    button("DD_CLOSE", "X", r.right - 34, r.y + 4, 28, 22, COLORS["red"], f=TINY)
+    draw_text(f"Tile ({x + 1}, {y + 1})   Condition: {int(t['condition'])}%",
+              r.x + 8, r.y + 30, COLORS["white"], TINY)
+    desc = info["desc"] if info else "Your seat of power. It cannot be demolished."
+    for i, line in enumerate(wrap_text(desc, 40)[:3]):
+        draw_text(line, r.x + 8, r.y + 48 + i * 14, COLORS["grey"], TINY)
+    if t["build_left"] > 0:
+        draw_text(f"Under construction: {int(t['build_left'])}s left", r.x + 8, r.y + 98,
+                  COLORS["gold"], TINY)
+    elif t["upgrade_left"] > 0:
+        draw_text(f"Upgrading: {int(t['upgrade_left'])}s left", r.x + 8, r.y + 98,
+                  COLORS["gold"], TINY)
+    elif t["condition"] < 30:
+        draw_text("Too damaged to function - repair it!", r.x + 8, r.y + 98,
+                  (230, 110, 90), TINY)
+    if info and kind != "Keep":
+        if t["level"] < info["max"]:
+            cost = upgrade_cost(kind, t["level"])
+            draw_text("Upgrade: " + cost_text(cost)[:34], r.x + 8, r.y + 120,
+                      COLORS["white"], TINY)
+            button("UPG_BLD", f"UPGRADE TO LV {t['level'] + 1}", r.x + 8, r.y + 138,
+                   r.w - 16, 28, COLORS["green"] if can_pay(cost) else (90, 60, 50), TINY)
+        else:
+            draw_text("Maximum level reached.", r.x + 8, r.y + 120, COLORS["grey"], TINY)
+        rcost = {"Wood": 10 + 5 * t["level"], "Stone": 10}
+        button("FIX_BLD", "REPAIR  " + cost_text(rcost), r.x + 8, r.y + 172, r.w - 16, 28,
+               COLORS["panel2"] if t["condition"] < 100 else (50, 50, 45), TINY)
+        button("DEMO_BLD", "CONFIRM DEMOLISH?" if demolish_confirm else "DEMOLISH (50% refund)",
+               r.x + 8, r.y + 206, r.w - 16, 28,
+               COLORS["red"] if demolish_confirm else (110, 60, 50), TINY)
+
+def draw_kingdom():
+    canvas.fill(COLORS["grass"])
+    draw_topbar()
+    draw_text("VALORIA - SETTLEMENT", 18, 66, COLORS["gold"])
+    for y in range(SET_H):
+        for x in range(SET_W):
+            r = tile_rect(x, y)
+            pygame.draw.rect(canvas, COLORS["darkgrass"], r)
+            pygame.draw.rect(canvas, (111, 130, 83), r, 1)
+            if (x, y) in roads:
+                pygame.draw.rect(canvas, COLORS["road"], r.inflate(-8, -8))
+            t = settlement[y][x]
+            if t:
+                draw_tile_building(r, t)
+            elif (x, y) not in roads:
+                draw_tile_decor(r, x, y)
+            if sel_tile == (x, y):
+                pygame.draw.rect(canvas, COLORS["gold"], r, 3)
+    # Commander marker moves independently around the settlement.
+    cx = TILE_GX + int(commander_pos[0] * TILE_PX + TILE_W / 2)
+    cy = TILE_GY + int(commander_pos[1] * TILE_PY + TILE_H / 2)
+    pygame.draw.circle(canvas, COLORS["gold"], (cx, cy), 8)
+    pygame.draw.circle(canvas, (30, 30, 25), (cx, cy), 8, 2)
+    # Right side management panel.
+    panel((800, 75, 150, 440))
+    draw_text("SETTLEMENT", 812, 88, COLORS["gold"], SMALL)
+    lines = [f"People {population}/{population_cap}",
+             f"Army {army_total()}/{troop_capacity}",
+             f"Houses {buildings['House']}  Farms {buildings['Farm']}",
+             f"Barracks {buildings['Barracks']}",
+             f"Workshops {buildings['Workshop']}",
+             f"Armory {buildings['Armory']}"]
+    for i, line in enumerate(lines):
+        draw_text(line, 812, 118 + i * 21, f=TINY)
+    jobs = sum(1 for row in settlement for t in row
+               if t and (t["build_left"] > 0 or t["upgrade_left"] > 0))
+    draw_text(f"Construction jobs: {jobs}", 812, 252, COLORS["gold"], TINY)
+    draw_text(f"Commander L{commander['level']}", 812, 272, COLORS["gold"], TINY)
+    for i, line in enumerate(wrap_text("Tap an empty tile to open the construction menu. "
+                                       "Tap a building to inspect, upgrade or demolish it.", 20)):
+        draw_text(line, 812, 308 + i * 15, COLORS["grey"], TINY)
+    draw_text("Pop. cap: Houses/Manors", 812, 430, COLORS["grey"], TINY)
+    draw_text("Army cap: Barracks", 812, 446, COLORS["grey"], TINY)
+    draw_text(f"Drill cap: Rank {training_cap}", 812, 462, COLORS["grey"], TINY)
+    if sel_tile:
+        x, y = sel_tile
+        r = dropdown_rect(x, y)
+        blockers.append(r)
+        if settlement[y][x] is None:
+            draw_dropdown_empty(x, y, r)
+        else:
+            draw_dropdown_building(x, y, r)
+    else:
+        draw_text("Tap a tile to begin.", 28, 545, COLORS["white"], TINY)
+
+# -------------------- DRAW: RECRUITMENT ---------------------
+
+def draw_recruitment():
+    canvas.fill((46, 49, 42))
+    draw_topbar()
+    draw_text("RECRUITMENT & DRILL", 22, 62, COLORS["gold"])
+    draw_text(f"Available population: {available_population()}     "
+              f"Troop capacity: {army_total()}/{troop_capacity}     "
+              f"Training cap: Rank {training_cap} ({RANK_SHORT[training_cap]})",
+              250, 66, COLORS["white"], SMALL)
+    for i, unit in enumerate(["Infantry", "Archers", "Spearmen", "Cavalry"]):
+        info = RECRUIT[unit]
+        x, y = 14 + i * 236, 96
+        panel((x, y, 226, 286))
+        draw_text(unit.upper(), x + 12, y + 8, COLORS["gold"], FONT)
+        draw_text(info["tag"], x + 12, y + 32, COLORS["grey"], TINY)
+        for j, line in enumerate(wrap_text(info["desc"], 30)[:2]):
+            draw_text(line, x + 12, y + 48 + j * 14, COLORS["white"], TINY)
+        g, f = info["cost"]
+        draw_text(f"Cost: {g} gold, {f} food (Rank 1)", x + 12, y + 80, COLORS["white"], TINY)
+        ok = recruit_unlocked(unit)
+        draw_text("Needs: " + info["needs"] + (" - OK" if ok else " - MISSING"),
+                  x + 12, y + 96, COLORS["green"] if ok else (230, 110, 90), TINY)
+        draw_text(f"In army: {army[unit]}   Avg rank {avg_rank(unit):.1f}", x + 12, y + 116,
+                  COLORS["white"], SMALL)
+        for j, line in enumerate(wrap_text(rank_text(unit), 32)[:2]):
+            draw_text(line, x + 12, y + 140 + j * 14, COLORS["grey"], TINY)
+        col = COLORS["green"] if ok else (90, 60, 50)
+        button("RECRUIT_" + unit + "_1", "RECRUIT x1", x + 12, y + 178, 98, 32, col, TINY)
+        button("RECRUIT_" + unit + "_5", "RECRUIT x5", x + 116, y + 178, 98, 32, col, TINY)
+        dcol = COLORS["blue"] if training_cap >= 2 else (70, 70, 65)
+        button("DRILL_" + unit + "_1", "DRILL x1", x + 12, y + 216, 98, 32, dcol, TINY)
+        button("DRILL_" + unit + "_5", "DRILL x5", x + 116, y + 216, 98, 32, dcol, TINY)
+        tg = recruit_targets.get(unit, 0)
+        button("AUTOREC_" + unit, f"AUTO-HIRE: keep {tg}" if tg else "AUTO-HIRE: off", x + 12, y + 254, 202, 28,
+               COLORS["blue"] if tg else COLORS["panel2"], TINY)
+    panel((14, 392, 932, 158))
+    draw_text("ARMY ROSTER", 28, 400, COLORS["gold"], SMALL)
+    draw_text(f"Total soldiers: {army_total()}   Army strength: {army_strength()}",
+              28, 422, COLORS["white"], SMALL)
+    ks = kit_summary()
+    draw_text(f"Kit issued (best gear to highest ranks):  armor {ks['armor']}/{ks['n']}   "
+              f"helmets {ks['helm']}/{ks['n']}   shields {ks['shield']}/{ks['n']}   "
+              f"weapons {ks['weapon']}/{ks['n']}", 28, 446, COLORS["white"], TINY)
+    draw_text(f"Population {population}/{population_cap}   Gold {resources['Gold']}   "
+              f"Food {resources['Food']}   Capacity left {capacity_left()}",
+              28, 466, COLORS["white"], TINY)
+    draw_text("Ranks 6-8 cannot be drilled: survivors earn them in battle. Next drill building: "
+              + (next_training_building() if training_cap < 5 else "none (maximum)"),
+              28, 486, COLORS["grey"], TINY)
+    ro = blevels["Recruiting Office"]
+    draw_text("Recruiting Office L%d: hires up to %d per kind every %ds to reach each AUTO-HIRE number." % (ro, 2 * ro, max(3, 12 - 3 * ro))
+              if ro else "Build a Recruiting Office (Military) so AUTO-HIRE can keep your armies at the numbers you set.",
+              28, 506, (190, 215, 235), TINY)
+    draw_text("Drill costs 6 gold x rank + 2 food per soldier.", 28, 524, COLORS["grey"], TINY)
+    button("EMUSTER", "EMERGENCY MUSTER (+5 militia, 5 food each)", 560, 418, 370, 34,
+           (110, 80, 50), TINY)
+    draw_text("Militia are Rank 0: untrained and quick to flee.", 560, 458, COLORS["grey"], TINY)
+
+# -------------------- DRAW: ARMORY --------------------------
+
+armory_tab = "Inventory"
+armory_tabs = ["Inventory", "Craft", "Trade", "Repairs", "Salvage", "Quotas"]
+armory_scroll = 0
+craft_scroll = 0
+market_scroll = 0
+quota_targets = {"Iron Spear": 20, "Wicker Shield": 20, "Early Mail": 10}
+
+def quota_choices():
+    return [n for n in ITEMS if ITEMS[n][1] <= tech_tier and n not in quota_targets]
+
+def quota_slots():
+    return ["All"] + sorted(set(ITEMS[n][0] for n in ITEMS))
+
+def draw_quota_dropdown():
+    slots = quota_slots()
+    slot = slots[quota_dd_slot % len(slots)]
+    items = [n for n in ITEMS if n not in quota_targets and (slot == "All" or ITEMS[n][0] == slot)]
+    items.sort(key=lambda n: (ITEMS[n][1], n))
+    per = 18
+    pages = max(1, (len(items) + per - 1) // per)
+    page = min(quota_dd_page, pages - 1)
+    pygame.draw.rect(canvas, (30, 32, 28), (150, 172, 760, 262), border_radius=8)
+    pygame.draw.rect(canvas, COLORS["gold"], (150, 172, 760, 262), 2, border_radius=8)
+    blockers.append(pygame.Rect(150, 172, 760, 262))
+    for i, sname in enumerate(slots):
+        button(f"QDD_SLOT_{i}", sname.upper(), 160 + i * 112, 180, 106, 28,
+               COLORS["green"] if sname == slot else COLORS["panel2"], TINY)
+    if not items:
+        draw_text("Nothing left to add in this group.", 170, 250, COLORS["grey"], SMALL)
+    for i, name in enumerate(items[page * per:(page + 1) * per]):
+        cx, cy = 160 + (i % 3) * 248, 216 + (i // 3) * 34
+        if ITEMS[name][1] <= tech_tier:
+            button("QDD_PICK_" + name, f"{name[:22]}  T{ITEMS[name][1]}", cx, cy, 240, 30, f=TINY)
+        else:
+            button("QDD_LOCK_" + name, f"{name[:19]}  T{ITEMS[name][1]} (locked)", cx, cy, 240, 30,
+                   (70, 70, 66), TINY)
+    if pages > 1:
+        button("QDD_PREV", "PREV", 700, 440, 80, 28, f=TINY)
+        button("QDD_NEXT", "NEXT", 790, 440, 80, 28, f=TINY)
+        draw_text(f"page {page + 1}/{pages}", 620, 446, COLORS["white"], TINY)
+
+def draw_armory():
+    global quota_dd
+    if armory_tab != "Quotas":
+        quota_dd = False
+    canvas.fill((47, 48, 42))
+    draw_topbar()
+    draw_text("ROYAL ARMORY", 22, 66, COLORS["gold"])
+    draw_text(f"Rack space: {used_capacity()}/{rack_capacity}", 690, 68, COLORS["white"], SMALL)
+    for i, tab in enumerate(armory_tabs):
+        button("ATAB_" + tab, tab, 12 + i * 155, 96, 145, 34,
+               COLORS["green"] if armory_tab == tab else COLORS["panel2"], TINY)
+    if armory_tab in ("Inventory", "Craft", "Trade"):
+        button("A_UP", "UP", 892, 140, 56, 28, f=TINY)
+        button("A_DN", "DN", 892, 174, 56, 28, f=TINY)
+    if armory_tab == "Inventory":
+        draw_text("ITEM", 30, 145, COLORS["gold"], SMALL)
+        draw_text("COUNT", 500, 145, COLORS["gold"], SMALL)
+        draw_text("CONDITION", 610, 145, COLORS["gold"], SMALL)
+        entries = list(inventory.items())
+        if not entries:
+            draw_text("The Armory is empty. Craft or purchase equipment.", 35, 190, f=SMALL)
+        for i, (name, entry) in enumerate(entries[armory_scroll:armory_scroll + 10]):
+            y = 175 + i * 34
+            color = COLORS["gold"] if selected_item == name else COLORS["white"]
+            draw_text(name, 35, y, color, SMALL)
+            draw_text(str(entry["count"]), 510, y, color, SMALL)
+            draw_text(f"{average_condition(name)}%", 625, y, color, SMALL)
+            if name in ITEMS:
+                draw_text(f"~{export_price(name)}g", 672, y + 2, COLORS["gold"], TINY)
+                button("SELL_" + name, "SELL", 812, y - 5, 72, 27, (110, 80, 50), TINY)
+            button("SELITEM_" + name, "SELECT", 735, y - 5, 72, 27, f=TINY)
+        if selected_item:
+            draw_text("Selected: " + selected_item, 35, 525, COLORS["gold"], TINY)
+        if price_event:
+            draw_text(f"{price_event['text']} x{price_event['mult']}  ({int(price_event['left'])}s)",
+                      35, 548, (240, 200, 90), TINY)
+        draw_text("SELL exports one item at the shown export price.", 400, 525, COLORS["grey"], TINY)
+    elif armory_tab == "Craft":
+        draw_text("QUALITY: " + selected_quality, 25, 145, COLORS["gold"], SMALL)
+        button("QUALITY", "CHANGE QUALITY", 250, 137, 160, 32)
+        draw_text("PRODUCTION RECIPES", 25, 184, COLORS["gold"], SMALL)
+        recipes = list(ITEMS.keys())
+        for i, name in enumerate(recipes[craft_scroll:craft_scroll + 9]):
+            y = 213 + i * 34
+            slot, tier, workshop, cost, secs, metal = ITEMS[name]
+            status = "READY" if tier <= tech_tier and workshop_available(workshop) else f"T{tier} / {workshop}"
+            draw_text(f"{name}  [{status}]", 28, y, COLORS["white"], TINY)
+            button("CRAFT_" + name, "MAKE", 770, y - 5, 110, 27, f=TINY)
+        draw_text(f"Queue: {len(production_queue)} jobs", 25, 535, COLORS["gold"], TINY)
+        for i, job in enumerate(production_queue[:3]):
+            draw_text(f"{job['name']} {max(0, int(job['time']))}s", 300 + i * 190, 535, COLORS["white"], TINY)
+    elif armory_tab == "Trade":
+        draw_text("LOCAL MARKET / CARAVAN IMPORTS", 25, 145, COLORS["gold"], SMALL)
+        for i, (name, price, tier) in enumerate(MARKET_ITEMS[market_scroll:market_scroll + 9]):
+            y = 190 + i * 37
+            draw_text(f"{name}  T{tier}  {price} gold", 30, y, COLORS["white"], SMALL)
+            button("BUY_" + name, "BUY", 620, y - 5, 100, 28, f=TINY)
+            button("IMPORT_" + name, "IMPORT", 735, y - 5, 110, 28, f=TINY)
+    elif armory_tab == "Repairs":
+        draw_text("DAMAGED EQUIPMENT", 25, 150, COLORS["gold"], SMALL)
+        damaged = [(n, e) for n, e in inventory.items() if average_condition(n) < 100]
+        if not damaged:
+            draw_text("No damaged equipment requires repair.", 30, 200, f=SMALL)
+        for i, (name, entry) in enumerate(damaged[:9]):
+            y = 195 + i * 38
+            draw_text(f"{name}  x{entry['count']}  {average_condition(name)}%", 30, y, COLORS["white"], SMALL)
+            button("REPAIR_" + name, "REPAIR", 700, y - 5, 120, 28, f=TINY)
+    elif armory_tab == "Salvage":
+        draw_text("SHATTERED EQUIPMENT / SMELTING", 25, 150, COLORS["gold"], SMALL)
+        if not smelt_queue:
+            draw_text("No shattered items are waiting for salvage.", 30, 200, f=SMALL)
+        for i, name in enumerate(smelt_queue[:8]):
+            y = 195 + i * 38
+            draw_text(name, 30, y, COLORS["white"], SMALL)
+            button("SMELT_" + name, "SMELT", 700, y - 5, 120, 28, f=TINY)
+    elif armory_tab == "Quotas":
+        draw_text("AUTOMATIC PRODUCTION TARGETS", 25, 142, COLORS["gold"], SMALL)
+        draw_text("Checked every 5 s. EXPORT keeps the target for your army and sells the surplus.",
+                  25, 166, COLORS["white"], TINY)
+        names = list(quota_targets.keys())
+        for i, name in enumerate(names[quota_scroll:quota_scroll + 6]):
+            y = 192 + i * 40
+            current = inventory.get(name, {}).get("count", 0)
+            draw_text(f"{name}: {current}/{quota_targets[name]}", 30, y + 4, COLORS["white"], SMALL)
+            button("QDN_" + name, "-5", 400, y, 50, 30, f=TINY)
+            button("QUP_" + name, "+5", 456, y, 50, 30, f=TINY)
+            on = name in export_flags
+            button("QEXP_" + name, "EXPORT ON" if on else "EXPORT OFF", 514, y, 110, 30,
+                   COLORS["green"] if on else COLORS["panel2"], TINY)
+            button("QDEL_" + name, "REMOVE", 632, y, 90, 30, (110, 60, 50), TINY)
+        button("Q_SUP", "UP", 740, 192, 56, 30, f=TINY)
+        button("Q_SDN", "DN", 740, 228, 56, 30, f=TINY)
+        draw_text("ADD A QUOTA:", 30, 446, COLORS["gold"], SMALL)
+        button("QDD_OPEN", ("CLOSE LIST" if quota_dd else "CHOOSE ITEM  \\/"), 190, 438, 250, 34,
+               COLORS["blue"], TINY)
+        draw_text(f"{len(quota_choices())} items available", 450, 448, COLORS["grey"], TINY)
+        if quota_dd:
+            draw_quota_dropdown()
+    draw_text("Workshop jobs: " + str(len(production_queue)) +
+              " | Shipments: " + str(len(trade_shipments)), 25, 575, COLORS["gold"], TINY)
+
+# -------------------- DRAW: RESEARCH ------------------------
+
+def draw_research():
+    canvas.fill((42, 45, 40))
+    draw_topbar()
+    draw_text("METALLURGY & EQUIPMENT RESEARCH", 25, 68, COLORS["gold"])
+    draw_text("Current tier: " + tech_names[tech_tier], 25, 108, COLORS["white"], SMALL)
+    for i, name in enumerate(tech_names):
+        x = 25 + (i % 3) * 305
+        y = 160 + (i // 3) * 155
+        panel((x, y, 275, 112))
+        draw_text("TIER " + str(i + 1), x + 12, y + 10, COLORS["gold"], TINY)
+        draw_text(name, x + 12, y + 32, COLORS["white"], SMALL)
+        if i <= tech_tier:
+            draw_text("UNLOCKED", x + 12, y + 62, COLORS["green"], TINY)
+        elif i == tech_tier + 1:
+            cost = tech_costs[i]
+            draw_text(cost_text(cost)[:38], x + 12, y + 60, COLORS["white"], TINY)
+            button("RESEARCH_TIER", "RESEARCH", x + 155, y + 72, 105, 28, f=TINY)
+        else:
+            draw_text("LOCKED - previous tier required", x + 12, y + 65, COLORS["grey"], TINY)
+    draw_text("Research unlocks recipes; it does not supply equipment.", 25, 500, COLORS["gold"], SMALL)
+
+# -------------------- DRAW: WORLD MAP -----------------------
+
+MAP_GEOM = (316, 112, 62, 52, 4)          # x, y, tile w, tile h, gap
+
+def map_rect(x, y):
+    mx, my, tw, th, gap = MAP_GEOM
+    return pygame.Rect(mx + x * (tw + gap), my + y * (th + gap), tw, th)
+
+def draw_settle_panel(tile):
+    x, y = selected_tile
+    s = tile.get("settle")
+    draw_text("SETTLEMENT", 28, 244, COLORS["gold"], SMALL)
+    if s is None:
+        for i, k in enumerate(SETTLE_TYPES):
+            button("STL_PICK_" + k, k.upper(), 28 + (i % 2) * 131, 266 + (i // 2) * 32, 124, 28,
+                   COLORS["green"] if settle_pick == k else COLORS["panel2"], TINY)
+        for j, line in enumerate(wrap_text(SETTLE_SHORT[settle_pick], 33)[:2]):
+            draw_text(line, 28, 332 + j * 14, COLORS["grey"], TINY)
+        button("STL_BUILD", "BUILD " + cost_text(settle_cost(settle_pick, 1))[:26], 28, 362, 255, 30,
+               COLORS["blue"], TINY)
+        return
+    info = SETTLE_INFO[s["type"]]
+    draw_text(f"{s['type']} level {s['level']}/{info['max']}", 28, 266, COLORS["white"], SMALL)
+    for j, line in enumerate(wrap_text(SETTLE_SHORT[s["type"]], 33)[:2]):
+        draw_text(line, 28, 288 + j * 14, COLORS["grey"], TINY)
+    g = duty_count(tile_key("grd", x, y))
+    draw_text(f"Guards {g}: settlement at {int(settle_manning(x, y) * 100)}% strength", 28, 322,
+              COLORS["gold"] if g else COLORS["grey"], TINY)
+    if s["level"] < info["max"]:
+        button("STL_UP", "UPGRADE " + cost_text(settle_cost(s["type"], s["level"] + 1))[:22], 28, 346,
+               175, 32, COLORS["green"], TINY)
+    button("STL_RAZE", "RAZE", 208, 346, 75, 32, (130, 60, 50), TINY)
+
+def draw_world_map():
+    canvas.fill((55, 68, 48))
+    draw_topbar()
+    draw_text("WORLD MAP - SELECT A TERRITORY", 25, 67, COLORS["gold"])
+    for y in range(MAP_H):
+        for x in range(MAP_W):
+            tile = territories[y][x]
+            r = map_rect(x, y)
+            fac = "Realm" if tile["owner"] == 1 else tile["faction"]
+            fcol = HOUSES.get(tile.get("house"), None) if fac == "Kingdom" else None
+            pygame.draw.rect(canvas, fcol or FACTION_COLORS.get(fac, (115, 125, 85)), r, border_radius=5)
+            if (x, y) == CAPITAL:
+                pygame.draw.polygon(canvas, COLORS["gold"],
+                                    [(r.centerx, r.y + 4), (r.centerx + 7, r.y + 16),
+                                     (r.centerx - 7, r.y + 16)])
+            if tile["owner"] == 1 and tile["raid"] > 0:
+                pygame.draw.rect(canvas, (230, 60, 40), r, 3, border_radius=5)
+                draw_text("!", r.right - 12, r.y + 3, (255, 230, 120), SMALL)
+            elif selected_tile == (x, y):
+                pass
+            draw_map_glyph(r, tile, x, y)
+            draw_settle_mark(r, tile)
+            draw_text(tile["name"][:8], r.x + 3, r.y + 20, COLORS["white"], TINY)
+            if tile["owner"] != 1:
+                draw_text(f"S{tile['strength']}", r.x + 3, r.y + 34, (235, 220, 170), TINY)
+            elif (x, y) != CAPITAL:
+                draw_text(f"{int(sum(tile['stock'].values()))}", r.x + 3, r.y + 34,
+                          (235, 220, 170), TINY)
+            if selected_tile == (x, y):
+                pygame.draw.rect(canvas, COLORS["gold"], r, 3, border_radius=5)
+    for cv in convoys:
+        i = cv["i"]
+        if i + 1 >= len(cv["path"]):
+            continue
+        f = min(1.0, cv["t"] / STEP_T)
+        a, b2 = map_rect(*cv["path"][i]), map_rect(*cv["path"][i + 1])
+        px = a.centerx + (b2.centerx - a.centerx) * f
+        py = a.centery + (b2.centery - a.centery) * f
+        pygame.draw.rect(canvas, (250, 235, 120), (int(px) - 4, int(py) - 4, 9, 9))
+        pygame.draw.rect(canvas, (40, 30, 10), (int(px) - 4, int(py) - 4, 9, 9), 1)
+        if duty_count(esc_duty(cv)):
+            pygame.draw.circle(canvas, (90, 150, 255), (int(px), int(py) - 8), 3)
+    draw_ping_marks()
+    tile = territories[selected_tile[1]][selected_tile[0]]
+    panel((14, 104, 292, 340))
+    draw_text(tile["name"], 28, 112, COLORS["gold"], SMALL)
+    owner = "Your Realm" if tile["owner"] == 1 else (tile.get("house") or tile["faction"])
+    draw_text("Held by: " + owner, 28, 134, f=SMALL)
+    if tile["owner"] != 1:
+        style = FACTION_STYLE.get(tile["faction"], FACTION_STYLE["Kingdom"])
+        draw_text("Strength: " + str(tile["strength"]), 28, 156, f=SMALL)
+        draw_text("Troops: ~" + str(enemy_force_size(tile)) + "   Rank ~"
+                  + str(int(clamp(round(tile["strength"] / 9.0 + style["rank"]), 0, 7))),
+                  28, 178, f=SMALL)
+        draw_text("Capture: " + str(int(tile["gold"] * 1.5 * style["loot"])) + " gold, "
+                  + str(tile["food"]) + " food", 28, 200, f=SMALL)
+        mix = style["mix"]
+        draw_text("Fields " + "/".join(f"{int(m * 100)}" for m in mix)
+                  + " % inf/spr/arc/cav", 28, 222, COLORS["grey"], TINY)
+        draw_text("Adjacent: " + str(adjacent_to_kingdom(*selected_tile)), 28, 238, f=SMALL)
+        draw_text(f"Your army: {army_total()} soldiers", 28, 262, COLORS["gold"], SMALL)
+        button("CONQUER", "LAUNCH BATTLE", 28, 292, 255, 38, COLORS["red"])
+    else:
+        draw_text(f"Rent yield: {tile['gold']} gold, {tile['food']} food", 28, 156, f=SMALL)
+        if selected_tile == CAPITAL:
+            draw_text("Capital: all convoys head here.", 28, 180, COLORS["grey"], SMALL)
+        else:
+            st = tile["stock"]
+            draw_text("Stock: " + " ".join(f"{k[:2]}{int(v)}" for k, v in st.items()), 28, 180,
+                      COLORS["white"], TINY)
+            path = owned_path(*selected_tile) if tile["raid"] <= 0 else None
+            draw_text("Route: " + ("connected, " + str(len(path) - 1) + " steps" if path
+                                   else "BLOCKED / not connected"), 28, 200,
+                      COLORS["green"] if path else (230, 110, 90), SMALL)
+            draw_text(f"Ambush risk: {int(route_risk(*selected_tile, escort_level) * 100)}% "
+                      f"per step", 28, 222, COLORS["white"], TINY)
+        if tile["raid"] > 0:
+            draw_text(f"{tile['raid_house'] if tile.get('invade') else tile['raid_faction']} "
+                      f"{'army' if tile.get('invade') else 'raiders'} (S{tile['raid_strength']}) "
+                      f"{int(tile['raid'])}s", 28, 244, (230, 110, 90), SMALL)
+            if tile.get("invade"):
+                button("RELIEVE", "DEFEND THE LAND (BATTLE)", 28, 270, 255, 36, COLORS["red"])
+            else:
+                button("RELIEVE", "BREAK BLOCKADE (BATTLE)", 28, 270, 255, 36, COLORS["red"])
+                button("BRIBE", f"BRIBE RAIDERS {bribe_cost(tile)}g", 28, 312, 255, 34,
+                       COLORS["panel2"])
+        elif selected_tile != CAPITAL:
+            draw_settle_panel(tile)
+    T = player_tactics()
+    draw_text(f"{commander['name']}: level {commander['level']} ({tactics_label(T)} tactics)",
+              28, 402, COLORS["gold"], TINY)
+    draw_text(f"Last plan: {selected_strategy}   XP {commander['xp']}/{3 * commander['level']}",
+              28, 420, COLORS["grey"], TINY)
+    panel((316, 462, 626, 124))
+    draw_text("SUPPLY LOG", 326, 468, COLORS["gold"], SMALL)
+    for i, line in enumerate(event_log[-5:]):
+        draw_text(line[:92], 326, 490 + i * 18, COLORS["white"], TINY)
+    draw_text(f"Convoys on the road: {len(convoys)}   Raided lands: {raided_count()}", 14, 456,
+              COLORS["grey"], TINY)
+    legend_x = 14
+    for name in ("Realm", "Kingdom", "Bandits", "Tribes", "Free Folk"):
+        pygame.draw.rect(canvas, FACTION_COLORS[name], (legend_x, 476, 12, 12))
+        draw_text(name, legend_x + 15, 475, COLORS["white"], TINY)
+        legend_x += 14 + len(name) * 7 + 12 if name != "Free Folk" else 0
+
+# -------------------- 5.2 ART: rank badges, environment, effects, map glyphs ----
+
+RANK_COL = {1: (176, 120, 70), 2: (196, 200, 206), 3: (236, 200, 90)}
+
+def draw_rank_badge(cx, cy, rank, s=5):
+    # 1-3 chevrons (bronze/silver/gold), 4-6 stars, 7 crown, 8 crown in a gold ring.
+    if rank <= 0:
+        return
+    s = max(2, int(s))
+    if rank <= 3:
+        c = RANK_COL[rank]
+        for k in range(rank):
+            y = cy + k * max(2, s // 2) - (rank - 1) * max(1, s // 4)
+            pygame.draw.lines(canvas, c, False, [(cx - s, y + s // 2), (cx, y - s // 2), (cx + s, y + s // 2)],
+                              max(1, s // 3))
+    elif rank <= 6:
+        n = rank - 3
+        for k in range(n):
+            x = cx + int((k - (n - 1) / 2.0) * (s * 1.6))
+            pts = []
+            for i in range(10):
+                a = -math.pi / 2 + i * math.pi / 5
+                rr = s * 0.8 if i % 2 == 0 else s * 0.35
+                pts.append((x + math.cos(a) * rr, cy + math.sin(a) * rr))
+            pygame.draw.polygon(canvas, COLORS["gold"], pts)
+    else:
+        g = COLORS["gold"]
+        pts = [(cx - s, cy + s * 0.5), (cx - s, cy - s * 0.6), (cx - s * 0.5, cy), (cx, cy - s * 0.9),
+               (cx + s * 0.5, cy), (cx + s, cy - s * 0.6), (cx + s, cy + s * 0.5)]
+        pygame.draw.polygon(canvas, g, pts)
+        pygame.draw.polygon(canvas, (90, 70, 20), pts, 1)
+        if rank >= 8:
+            pygame.draw.circle(canvas, (255, 230, 140), (cx, cy), int(s * 1.5), 1)
+
+def draw_env(b, low):
+    env = b.get("env")
+    if not env:
+        return
+    z = cam["zoom"]
+    lo, hi = FIELD.left - 30, FIELD.right + 30
+    draw_structs(env, low)
+    for (px, py, pr) in env["ponds"]:
+        sx, sy = w2s(px, py)
+        pygame.draw.ellipse(canvas, (58, 92, 112),
+                            (int(sx - pr * z), int(sy - pr * 0.6 * z), int(pr * 2 * z), int(pr * 1.2 * z)))
+    if not low:
+        for (px, py) in env["tufts"]:
+            sx, sy = w2s(px, py)
+            if sx < lo or sx > hi or sy < FIELD.top - 10 or sy > FIELD.bottom + 10:
+                continue
+            x, y = int(sx), int(sy)
+            pygame.draw.line(canvas, (62, 96, 48), (x, y), (x - 2, y - max(2, int(4 * z))), 1)
+            pygame.draw.line(canvas, (62, 96, 48), (x, y), (x + 2, y - max(2, int(4 * z))), 1)
+        for (px, py, pr) in env["rocks"]:
+            sx, sy = w2s(px, py)
+            r = max(2, int(pr * z))
+            pygame.draw.ellipse(canvas, (62, 80, 52), (int(sx - r), int(sy), r * 2, max(2, r // 2 + 1)))
+            pygame.draw.circle(canvas, (118, 118, 110), (int(sx), int(sy)), r)
+            pygame.draw.circle(canvas, (150, 150, 142), (int(sx - r // 3), int(sy - r // 3)), max(1, r // 3))
+        for (px, py, pr) in env["bushes"]:
+            sx, sy = w2s(px, py)
+            r = max(2, int(pr * z))
+            pygame.draw.circle(canvas, (52, 88, 46), (int(sx), int(sy)), r)
+            pygame.draw.circle(canvas, (70, 110, 58), (int(sx - r // 3), int(sy - r // 3)), max(1, r // 2))
+    else:
+        for (px, py, pr) in env["rocks"][:8]:
+            sx, sy = w2s(px, py)
+            pygame.draw.circle(canvas, (115, 115, 108), (int(sx), int(sy)), max(2, int(pr * z)))
+    trees = env["trees"][:18] if low else env["trees"]
+    for (px, py, pr, v) in trees:
+        sx, sy = w2s(px, py)
+        if sx < lo or sx > hi or sy < FIELD.top - 40 or sy > FIELD.bottom + 40:
+            continue
+        r = max(3, int(pr * z))
+        x, y = int(sx), int(sy)
+        if low:
+            pygame.draw.circle(canvas, (45, 80, 45), (x, y), r)
+            continue
+        pygame.draw.ellipse(canvas, (56, 78, 46), (x - r, y - r // 4, r * 2, max(2, r // 2)))
+        pygame.draw.rect(canvas, (86, 62, 40), (x - max(1, r // 5), y - r // 2, max(2, r // 3), r // 2 + 2))
+        gcol = (40 + int(14 * v), 82 + int(18 * v), 42)
+        pygame.draw.circle(canvas, shade(gcol, 0.8), (x, y - r), r)
+        pygame.draw.circle(canvas, gcol, (x - r // 4, y - r - r // 4), max(2, int(r * 0.75)))
+
+def draw_fx(b):
+    z = cam["zoom"]
+    lo, hi = FIELD.left - 10, FIELD.right + 10
+    for p in b.get("fx", ()):
+        sx, sy = w2s(p[0], p[1])
+        if sx < lo or sx > hi or sy < FIELD.top or sy > FIELD.bottom:
+            continue
+        f = clamp(p[4] / max(0.01, p[5]), 0, 1)
+        k6 = p[6]
+        if k6 in ("parry", "block", "ring"):
+            rad = int((3 + f * 15 * p[7]) * z) + 1
+            c = (255, 232, 140) if k6 == "parry" else (214, 170, 110)
+            pygame.draw.circle(canvas, c, (int(sx), int(sy)), rad, 2 if f < 0.4 else 1)
+            if k6 == "parry":
+                L = int((6 + f * 10) * z)
+                pygame.draw.line(canvas, (255, 255, 220), (int(sx - L), int(sy - L)), (int(sx + L), int(sy + L)), 1)
+                pygame.draw.line(canvas, (255, 255, 220), (int(sx - L), int(sy + L)), (int(sx + L), int(sy - L)), 1)
+            continue
+        if k6 == "slash":
+            ang = math.atan2(p[3], p[2]) + (f - 0.5) * 2.2
+            r0, r1 = 3 * z, (9 + 5 * p[7]) * z
+            c = p[8] or (240, 240, 230)
+            c = (int(c[0]), int(c[1] * (1 - 0.5 * f)), int(c[2] * (1 - 0.5 * f)))
+            pygame.draw.line(canvas, c, (int(sx + math.cos(ang) * r0), int(sy + math.sin(ang) * r0)),
+                             (int(sx + math.cos(ang) * r1), int(sy + math.sin(ang) * r1)), 2)
+            continue
+        if k6 == "fall":
+            r = max(2, int(p[7] * z))
+            h = max(1, int(r * (1.0 - f * 0.8)))
+            pygame.draw.ellipse(canvas, p[8], (int(sx - r), int(sy - h + f * r * 0.6), r * 2, h * 2))
+            continue
+        if k6 == "stick":
+            ex, ey = int(sx - p[2] * 7 * z), int(sy - p[3] * 7 * z)
+            pygame.draw.line(canvas, (225, 215, 180), (int(sx), int(sy)), (ex, ey), 1)
+            pygame.draw.line(canvas, (170, 60, 50), (ex, ey), (int(ex - p[2] * 3), int(ey - p[3] * 3)), 2)
+            continue
+        if k6 in ("chip", "blood", "spray"):
+            c = p[8] or (150, 24, 22)
+            pygame.draw.circle(canvas, c, (int(sx), int(sy)), max(1, int(1.6 * z)))
+            continue
+        if p[6] == "dust":
+            r = max(1, int(p[7] * z * (0.6 + f)))
+            c = (int(150 - 20 * f), int(136 - 18 * f), int(100 - 10 * f))
+            pygame.draw.circle(canvas, c, (int(sx), int(sy)), r, 0 if f < 0.5 else 1)
+        else:
+            c = (255, int(230 - 90 * f), int(120 - 80 * f))
+            pygame.draw.line(canvas, c, (int(sx), int(sy)), (int(sx + p[2] * 0.05 * z), int(sy + p[3] * 0.05 * z)), 1)
+
+def tile_hash(x, y, k=0):
+    return (x * 73856093 ^ y * 19349663 ^ k * 83492791) & 0xffff
+
+def draw_tile_decor(r, x, y):
+    # Empty settlement plots get deterministic scenery: trees, a pond, rocks or flowers.
+    h = tile_hash(x, y)
+    kind = h % 6
+    cx, cy = r.centerx, r.centery
+    if kind in (0, 1):
+        for k in range(2 + kind):
+            ox = ((h >> (k * 3)) % 40) - 20
+            oy = ((h >> (k * 2 + 1)) % 22) - 8
+            tx, ty = cx + ox, cy + oy
+            pygame.draw.rect(canvas, (86, 62, 40), (tx - 1, ty, 3, 7))
+            pygame.draw.circle(canvas, (44, 84, 46), (tx, ty - 2), 7)
+            pygame.draw.circle(canvas, (60, 104, 58), (tx - 2, ty - 4), 4)
+    elif kind == 2:
+        pygame.draw.ellipse(canvas, (58, 96, 118), (cx - 22, cy - 9, 44, 22))
+        pygame.draw.ellipse(canvas, (96, 140, 160), (cx - 22, cy - 9, 44, 22), 1)
+        pygame.draw.line(canvas, (150, 190, 205), (cx - 8, cy), (cx + 2, cy), 1)
+    elif kind == 3:
+        for k in range(3):
+            ox = ((h >> (k * 4)) % 36) - 18
+            oy = ((h >> (k * 3 + 2)) % 20) - 6
+            pygame.draw.circle(canvas, (112, 112, 104), (cx + ox, cy + oy), 4 + k)
+            pygame.draw.circle(canvas, (146, 146, 138), (cx + ox - 1, cy + oy - 1), 2)
+    elif kind == 4:
+        for k in range(8):
+            ox = ((h >> (k * 2)) % 54) - 27
+            oy = ((h >> (k * 2 + 1)) % 30) - 12
+            col = [(230, 200, 90), (220, 120, 140), (230, 230, 230)][k % 3]
+            pygame.draw.circle(canvas, col, (cx + ox, cy + oy), 2)
+    else:
+        for k in range(5):
+            ox = ((h >> (k * 3)) % 50) - 25
+            oy = ((h >> (k * 3 + 1)) % 28) - 10
+            pygame.draw.line(canvas, (80, 120, 62), (cx + ox, cy + oy), (cx + ox - 2, cy + oy - 5), 1)
+            pygame.draw.line(canvas, (80, 120, 62), (cx + ox, cy + oy), (cx + ox + 2, cy + oy - 5), 1)
+
+def draw_map_glyph(r, tile, x, y):
+    # Terrain and holder symbols on the world map.
+    ter = tile.get("terrain", "plains")
+    cx, cy = r.right - 16, r.y + 15
+    h = tile_hash(x, y, 7)
+    if ter == "forest":
+        for k in range(2):
+            pygame.draw.polygon(canvas, (36, 78, 40), [(cx - 8 + k * 9, cy + 6), (cx - 3 + k * 9, cy - 7),
+                                                       (cx + 2 + k * 9, cy + 6)])
+    elif ter == "hills":
+        pygame.draw.polygon(canvas, (128, 118, 90), [(cx - 12, cy + 6), (cx - 4, cy - 6), (cx + 4, cy + 6)])
+        pygame.draw.polygon(canvas, (146, 134, 104), [(cx - 2, cy + 6), (cx + 6, cy - 3), (cx + 14, cy + 6)])
+    elif ter == "marsh":
+        for k in range(3):
+            pygame.draw.line(canvas, (80, 120, 100), (cx - 10 + k * 8, cy + 6), (cx - 10 + k * 8, cy - 4), 1)
+        pygame.draw.line(canvas, (100, 150, 170), (cx - 12, cy + 8), (cx + 8, cy + 8), 1)
+    if tile["owner"] == 1:
+        if (x, y) != CAPITAL:
+            bx, by = r.right - 30, r.bottom - 14
+            pygame.draw.rect(canvas, (180, 140, 90), (bx, by, 7, 6))
+            pygame.draw.polygon(canvas, (150, 70, 55), [(bx - 1, by), (bx + 3, by - 4), (bx + 8, by)])
+            pygame.draw.rect(canvas, (180, 140, 90), (bx + 10, by + 1, 6, 5))
+            pygame.draw.polygon(canvas, (150, 70, 55), [(bx + 9, by + 1), (bx + 13, by - 3), (bx + 17, by + 1)])
+    else:
+        fac = tile.get("faction")
+        bx, by = r.right - 30, r.bottom - 14
+        if fac == "Bandits":
+            pygame.draw.polygon(canvas, (120, 90, 60), [(bx, by + 8), (bx + 7, by - 4), (bx + 14, by + 8)])
+            pygame.draw.line(canvas, (30, 24, 20), (bx + 7, by - 4), (bx + 7, by + 8), 1)
+        elif fac == "Tribes":
+            pygame.draw.rect(canvas, (110, 80, 50), (bx + 5, by - 4, 3, 12))
+            pygame.draw.circle(canvas, (200, 190, 160), (bx + 6, by - 4), 4)
+        else:
+            pygame.draw.rect(canvas, (170, 170, 176), (bx, by, 14, 8))
+            for k in range(3):
+                pygame.draw.rect(canvas, (170, 170, 176), (bx + k * 5, by - 3, 3, 3))
+
+def draw_ping_marks():
+    for p in pings:
+        r = map_rect(*p["tile"])
+        pulse = 5 + int(4 * abs(math.sin(pygame.time.get_ticks() / 250.0)))
+        pygame.draw.circle(canvas, (255, 90, 60), (r.x + 14, r.y + 14), 8 + pulse, 2)
+        pygame.draw.circle(canvas, (255, 210, 90), (r.x + 14, r.y + 14), 5)
+
+# -------------------- 5.3: DRAW BATTLEFIELD STRUCTURES ----------------------
+
+def _srect(x, y, w, h):
+    sx, sy = w2s(x, y)
+    z = cam["zoom"]
+    return pygame.Rect(int(sx), int(sy), max(2, int(w * z)), max(2, int(h * z)))
+
+def draw_structs(env, low):
+    z = cam["zoom"]
+    for (rx, ry, rw, rh) in env.get("rivers", ()):
+        r = _srect(rx, ry, rw, rh)
+        pygame.draw.rect(canvas, (60, 96, 124), r)
+        if not low:
+            for k in range(0, rh, 36):
+                a = _srect(rx + 6, ry + k, rw - 12, 2)
+                pygame.draw.line(canvas, (110, 150, 176), (a.x, a.y), (a.right, a.y), 1)
+    br = env.get("bridge")
+    if br:
+        r = _srect(*br)
+        pygame.draw.rect(canvas, (128, 96, 60), r)
+        for k in range(0, r.w, 6):
+            pygame.draw.line(canvas, (92, 66, 40), (r.x + k, r.y), (r.x + k, r.bottom), 1)
+        pygame.draw.rect(canvas, (84, 60, 38), r, 2)
+    for (px, py, pw, ph) in env.get("roads", ()):
+        pygame.draw.rect(canvas, (128, 108, 78), _srect(px, py, pw, ph))
+        if not low:
+            r = _srect(px, py, pw, ph)
+            pygame.draw.line(canvas, (150, 130, 96), (r.x, r.y + 2), (r.right, r.y + 2), 1)
+            pygame.draw.line(canvas, (104, 88, 62), (r.x, r.bottom - 2), (r.right, r.bottom - 2), 1)
+    for s in env.get("structs", ()):
+        k = s["kind"]
+        r = _srect(s["x"], s["y"], s["w"], s["h"])
+        if r.right < FIELD.left - 40 or r.x > FIELD.right + 40 or r.bottom < FIELD.top - 40 \
+                or r.y > FIELD.bottom + 40:
+            continue
+        if k == "farm":
+            pygame.draw.rect(canvas, (150, 128, 70), r)
+        elif k == "house":
+            pygame.draw.rect(canvas, (182, 150, 108), r)
+            pygame.draw.polygon(canvas, (150, 66, 52), [(r.x - 2, r.y + r.h // 2), (r.centerx, r.y - r.h // 3),
+                                                         (r.right + 2, r.y + r.h // 2)])
+            pygame.draw.rect(canvas, (70, 50, 34), (r.centerx - 2, r.bottom - max(3, r.h // 3), 4, max(3, r.h // 3)))
+        elif k == "barn":
+            pygame.draw.rect(canvas, (150, 70, 56), r)
+            pygame.draw.polygon(canvas, (110, 48, 40), [(r.x - 2, r.y + 3), (r.centerx, r.y - r.h // 3),
+                                                         (r.right + 2, r.y + 3)])
+            pygame.draw.line(canvas, (230, 220, 200), (r.x + 3, r.y + 4), (r.right - 3, r.bottom - 3), 1)
+            pygame.draw.line(canvas, (230, 220, 200), (r.right - 3, r.y + 4), (r.x + 3, r.bottom - 3), 1)
+        elif k == "fence":
+            pygame.draw.rect(canvas, (112, 82, 52), r)
+            n = max(2, (max(r.w, r.h)) // 10)
+            for i in range(n + 1):
+                if r.w >= r.h:
+                    pygame.draw.line(canvas, (80, 58, 38), (r.x + i * r.w // n, r.y - 2), (r.x + i * r.w // n, r.bottom + 2), 2)
+                else:
+                    pygame.draw.line(canvas, (80, 58, 38), (r.x - 2, r.y + i * r.h // n), (r.right + 2, r.y + i * r.h // n), 2)
+        elif k == "stakes":
+            pygame.draw.rect(canvas, (100, 76, 50), r)
+        elif k == "wall":
+            pygame.draw.rect(canvas, (132, 132, 128), r)
+            pygame.draw.rect(canvas, (90, 90, 88), r, 1)
+            if not low:
+                for i in range(0, max(r.w, r.h), 9):
+                    if r.w >= r.h:
+                        pygame.draw.rect(canvas, (150, 150, 146), (r.x + i, r.y - 3, 5, 4))
+                    else:
+                        pygame.draw.rect(canvas, (150, 150, 146), (r.x - 3, r.y + i, 4, 5))
+        elif k == "tower":
+            pygame.draw.rect(canvas, (126, 126, 122), r)
+            pygame.draw.rect(canvas, (86, 86, 84), r, 2)
+            for i in range(3):
+                pygame.draw.rect(canvas, (150, 150, 146), (r.x + i * (r.w // 3), r.y - 4, max(2, r.w // 4), 4))
+            pygame.draw.circle(canvas, (60, 60, 60), r.center, max(2, r.w // 6))
+        elif k == "tent":
+            pygame.draw.polygon(canvas, (140, 112, 78), [(r.x, r.bottom), (r.centerx, r.y - 4), (r.right, r.bottom)])
+            pygame.draw.line(canvas, (60, 44, 30), (r.centerx, r.y - 4), (r.centerx, r.bottom), 1)
+        elif k == "hut":
+            pygame.draw.ellipse(canvas, (120, 90, 56), r)
+            pygame.draw.polygon(canvas, (170, 140, 72), [(r.x - 2, r.centery), (r.centerx, r.y - 6), (r.right + 2, r.centery)])
+        elif k == "wagon":
+            pygame.draw.rect(canvas, (118, 86, 52), r)
+            pygame.draw.rect(canvas, (70, 50, 32), r, 2)
+            pygame.draw.line(canvas, (200, 190, 160), (r.x + 2, r.centery), (r.right - 2, r.centery), 1)
+            for wy in (r.y, r.bottom):
+                pygame.draw.circle(canvas, (60, 44, 30), (r.centerx, wy), max(2, min(r.w, r.h) // 3))
+        elif k == "well":
+            pygame.draw.circle(canvas, (96, 96, 92), r.center, max(3, r.w // 2))
+            pygame.draw.circle(canvas, (50, 80, 110), r.center, max(2, r.w // 3))
+        elif k == "totem":
+            pygame.draw.rect(canvas, (96, 66, 40), (r.centerx - 2, r.y - 12, 5, 22))
+            pygame.draw.circle(canvas, (210, 200, 170), (r.centerx, r.y - 12), 4)
+        if s.get("stl"):
+            col = SETTLE_COLOR.get(s.get("styp"), (90, 150, 190))
+            pygame.draw.rect(canvas, (120, 200, 255), r.inflate(6, 6), 2)
+            px, py = r.centerx, r.y - max(6, int(8 * z))
+            pygame.draw.line(canvas, (230, 230, 220), (px, py), (px, py - int(16 * z) - 6), 2)
+            pygame.draw.polygon(canvas, col, [(px, py - int(16 * z) - 6), (px + int(12 * z) + 4, py - int(12 * z) - 3), (px, py - int(8 * z))])
+            pygame.draw.polygon(canvas, (250, 250, 240), [(px, py - int(16 * z) - 6), (px + int(12 * z) + 4, py - int(12 * z) - 3), (px, py - int(8 * z))], 1)
+
+SETTLE_LETTER = {"Watch Post": "W", "Fort": "F", "Village": "V", "Supply Depot": "D"}
+SETTLE_COLOR = {"Watch Post": (90, 150, 190), "Fort": (140, 90, 70), "Village": (170, 140, 80),
+                "Supply Depot": (110, 150, 100)}
+
+def draw_settle_mark(r, tile):
+    s = tile.get("settle")
+    if not s or tile["owner"] != 1:
+        return
+    bx, by = r.x + 3, r.y + 3
+    pygame.draw.rect(canvas, SETTLE_COLOR.get(s["type"], (120, 120, 120)), (bx, by, 22, 13), border_radius=3)
+    pygame.draw.rect(canvas, (20, 20, 18), (bx, by, 22, 13), 1, border_radius=3)
+    draw_text(SETTLE_LETTER.get(s["type"], "?") + str(s["level"]), bx + 3, by - 2, (255, 255, 240), TINY)
+
+# -------------------- DRAW: BATTLE VIEWER -------------------
+
+TREES = [(random.randint(20, WORLD_W - 20), random.randint(20, WORLD_H - 20),
+          random.randint(8, 15)) for _ in range(26)]
+ROCKS = [(random.randint(20, WORLD_W - 20), random.randint(20, WORLD_H - 20),
+          random.randint(4, 8)) for _ in range(14)]
+
+ARMOR_COL = {1: (150, 122, 84), 2: (176, 124, 62), 3: (150, 156, 162),
+             4: (168, 174, 182), 5: (122, 86, 72), 6: (208, 213, 224)}
+HELM_COL = {1: (150, 112, 72), 2: (128, 134, 140), 3: (170, 176, 186), 4: (216, 221, 231)}
+SHIELD_COL = {1: (140, 100, 60), 2: (118, 124, 130), 3: (176, 182, 192)}
+ORD_ABBR = {"ADVANCE": "ADV", "HOLD": "HOLD", "SHIELD WALL": "WALL",
+            "CHARGE": "CHG", "FLANK": "FLK", "RETREAT": "RET"}
+
+def shade(c, f):
+    return tuple(int(clamp(v * f, 0, 255)) for v in c)
+
+def qshade(c, q):
+    # Poor gear looks dull and rusty; masterwork gleams.
+    return shade(c, 0.72) if q == 0 else shade(c, 1.15) if q == 2 else c
+
+def faction_color(side):
+    return COLORS["player"] if side == "player" else COLORS["enemy"]
+
+def draw_support(u):
+    z = cam["zoom"]
+    sx, sy = w2s(u.x, u.y)
+    if sx < -30 or sx > LOGICAL_W + 30 or sy < FIELD.top - 40 or sy > FIELD.bottom + 30:
+        return
+    r = max(3, int(UNIT_STATS[u.kind]["r"] * z))
+    base = faction_color(u.side)
+    ix, iy = int(sx), int(sy)
+    t = battle["t"] if battle else 0.0
+    dark = (25, 25, 25)
+    if u.kind == "Commander":
+        if u.mounted:
+            rect = pygame.Rect(ix - int(r * 1.5), iy - int(r * 0.6), int(r * 3), int(r * 1.6))
+            pygame.draw.ellipse(canvas, (95, 70, 50), rect)
+            pygame.draw.circle(canvas, base, (ix, iy - int(r * 0.6)), max(3, int(r * 0.75)))
+        else:
+            pygame.draw.circle(canvas, base, (ix, iy), r)
+        pygame.draw.circle(canvas, COLORS["gold"], (ix, iy), r + 2, 2)
+        pygame.draw.line(canvas, COLORS["gold"], (ix, iy - r), (ix + u.face * 3, iy - r * 2), 2)
+        if u.gesture > 0:
+            pygame.draw.line(canvas, COLORS["gold"], (ix, iy),
+                             (ix + u.face * r * 2, iy - int(r * 2.4)), 3)
+    elif u.kind == "Bearer":
+        pygame.draw.circle(canvas, base, (ix, iy), r)
+        pygame.draw.circle(canvas, dark, (ix, iy), r, 1)
+        px = ix + u.face * r
+        top = iy - int(r * 4.5)
+        pygame.draw.line(canvas, (120, 90, 60), (px, iy + r), (px, top), 2)
+        wave = int(math.sin(t * 6.0) * r * 0.4)
+        pts = [(px, top), (px + u.face * int(r * 3), top + int(r * 0.7) + wave),
+               (px, top + int(r * 1.7))]
+        pygame.draw.polygon(canvas, base, pts)
+        pygame.draw.polygon(canvas, dark, pts, 1)
+    else:
+        pygame.draw.circle(canvas, base, (ix, iy), r)
+        pygame.draw.circle(canvas, dark, (ix, iy), r, 1)
+        pygame.draw.line(canvas, (225, 205, 120), (ix, iy - r // 2),
+                         (ix + u.face * r * 2, iy - r), 2)
+    if u.hurt > 0:
+        pygame.draw.circle(canvas, (255, 255, 255), (ix, iy), r + 3, 1)
+
+def draw_marks(b, low):
+    z = cam["zoom"]
+    t = b["t"]
+    mk = b["marks"]
+    lo, hi = FIELD.left - 10, FIELD.right + 10
+    pf = fade_for("print_fade")
+    mud = b.get("mud", 0.0)
+    for (px, py, face, pt) in mk["prints"]:
+        age = t - pt
+        if age > pf:
+            continue
+        sx, sy = w2s(px, py)
+        if sx < lo or sx > hi or sy < FIELD.top or sy > FIELD.bottom:
+            continue
+        c = (66, 90, 50) if age < 10 else (74, 100, 57)
+        if mud > 0.3:
+            c = (58, 44, 32) if age < pf * 0.7 else (74, 58, 42)
+        elif b.get("weather") == "Snow":
+            c = (150, 158, 168)
+        pygame.draw.circle(canvas, c, (int(sx), int(sy)), max(1, int((2.2 if mud > 0.3 else 1.6) * z)))
+        pygame.draw.circle(canvas, c, (int(sx - face * 3 * z), int(sy + 2 * z)), max(1, int(1.4 * z)))
+    bf = fade_for("blood_fade")
+    for (bx, by, size, bt) in mk["blood"]:
+        sx, sy = w2s(bx, by)
+        if sx < lo or sx > hi or sy < FIELD.top or sy > FIELD.bottom:
+            continue
+        age = t - bt
+        if age > bf:
+            continue
+        c = (130, 28, 26) if age < 30 else ((92, 24, 22) if age < bf * 0.7 else (74, 34, 30))
+        pygame.draw.circle(canvas, c, (int(sx), int(sy)), max(1, int(size * z * 0.8)))
+    df = fade_for("drop_fade")
+    for (dx, dy, kind, ang, shield, side, dt0) in mk["drops"]:
+        if t - dt0 > df:
+            continue
+        sx, sy = w2s(dx, dy)
+        if sx < lo or sx > hi or sy < FIELD.top or sy > FIELD.bottom:
+            continue
+        ln = (9 if kind == "Spearmen" else 5) * z
+        ex, ey = sx + math.cos(ang) * ln, sy + math.sin(ang) * ln
+        pygame.draw.line(canvas, (190, 190, 182), (int(sx), int(sy)), (int(ex), int(ey)), max(1, int(z)))
+        if shield:
+            pygame.draw.circle(canvas, (105, 78, 48), (int(sx + 5 * z), int(sy + 3 * z)), max(2, int(3.5 * z)), 1)
+
+def draw_civilians(b):
+    z = cam["zoom"]
+    t = b["t"]
+    for c in b["civs"]:
+        x = c["x"] + 14 * math.sin(t * 0.5 + c["ph"])
+        y = c["y"] + 9 * math.cos(t * 0.7 + c["ph"])
+        sx, sy = w2s(x, y)
+        if sx < FIELD.left - 10 or sx > FIELD.right + 10 or sy < FIELD.top or sy > FIELD.bottom:
+            continue
+        ix, iy, r = int(sx), int(sy), max(2, int(4 * z))
+        pygame.draw.circle(canvas, (150, 130, 100), (ix, iy), r)
+        pygame.draw.circle(canvas, (222, 190, 150), (ix, iy - r), max(1, r // 2))
+        col = {"water": (90, 140, 200), "litter": (235, 225, 200), "ammo": (150, 110, 60)}[c["role"]]
+        pygame.draw.rect(canvas, col, (ix + r // 2, iy - r // 2, max(2, r // 2 + 1), max(2, r // 2 + 1)))
+        if c["role"] == "litter":
+            pygame.draw.line(canvas, col, (ix - r, iy + r), (ix + r, iy + r), 1)
+
+def draw_soldier(u):
+    if u.support:
+        draw_support(u)
+        return
+    z = cam["zoom"]
+    sx, sy = w2s(u.x, u.y)
+    if sx < -20 or sx > LOGICAL_W + 20 or sy < FIELD.top - 20 or sy > FIELD.bottom + 20:
+        return
+    st = UNIT_STATS[u.kind]
+    r = max(2, int(st["r"] * z * body_scale(u.look)))
+    base = getattr(u, "tint", None) or faction_color(u.side)
+    col = (250, 245, 230) if u.hurt > 0 else base
+    if u.state == "rout":
+        col = shade(col, 0.7)
+    dark = (25, 25, 25)
+    ix, iy = int(sx), int(sy)
+    atier, aq = u.kit["armor"]
+    acol = qshade(ARMOR_COL[atier], aq)
+    ring = max(1, r // 2)
+    top_y = iy
+    if u.kind == "Cavalry":
+        rect = pygame.Rect(ix - int(r * 1.4), iy - int(r * 0.8), int(r * 2.8), int(r * 1.6))
+        pygame.draw.ellipse(canvas, col, rect)
+        pygame.draw.ellipse(canvas, dark, rect, 1)
+        top_y = iy - int(r * 0.7)
+        pygame.draw.circle(canvas, acol, (ix + u.face * int(r * 0.3), top_y), max(2, int(r * 0.6)))
+    elif u.kind == "Archers":
+        fw = u.look and u.look.get("sex") == "F"
+        w2 = int(r * 1.45) if fw else r
+        pts = [(ix, iy - r), (ix - w2, iy + r), (ix + w2, iy + r)]
+        pygame.draw.polygon(canvas, col, pts)
+        pygame.draw.polygon(canvas, acol, pts, ring)
+        if fw and r >= 4:
+            pygame.draw.line(canvas, shade(col, 0.6), (ix - r // 2, iy), (ix + r // 2, iy), 2)
+        top_y = iy - r
+    else:
+        fw = u.look and u.look.get("sex") == "F" and r >= 3
+        if fw:
+            # narrow shoulders, a cinched waist and a flared skirt
+            pygame.draw.polygon(canvas, col, [(ix - int(r * 0.55), iy - int(r * 0.2)), (ix + int(r * 0.55), iy - int(r * 0.2)),
+                                              (ix + int(r * 1.4), iy + r), (ix - int(r * 1.4), iy + r)])
+            pygame.draw.ellipse(canvas, col, (ix - int(r * 0.75), iy - r, int(r * 1.5), int(r * 1.3)))
+            pygame.draw.polygon(canvas, dark, [(ix - int(r * 0.55), iy - int(r * 0.2)), (ix + int(r * 0.55), iy - int(r * 0.2)),
+                                               (ix + int(r * 1.4), iy + r), (ix - int(r * 1.4), iy + r)], 1)
+            pygame.draw.line(canvas, shade(col, 0.55), (ix - int(r * 0.6), iy + int(r * 0.05)), (ix + int(r * 0.6), iy + int(r * 0.05)), 2)
+            if r >= 4:
+                pygame.draw.line(canvas, acol, (ix - int(r * 1.1), iy + r), (ix + int(r * 1.1), iy + r), ring)
+        else:
+            if u.look and r >= 3:
+                bw = int(r * (1.35 if u.look.get("build") == "broad" else 1.2))
+                pygame.draw.ellipse(canvas, shade(col, 0.88), (ix - bw, iy - int(r * 0.7), bw * 2, int(r * 1.4)))
+            pygame.draw.circle(canvas, col, (ix, iy), r)
+            if r >= 3:
+                pygame.draw.circle(canvas, acol, (ix, iy), r, ring)
+            pygame.draw.circle(canvas, dark, (ix, iy), r, 1)
+        top_y = iy
+    # Head: skin, hair and beard come from the soldier's look.
+    ht, hq = u.kit["helm"]
+    hy = top_y - int(r * 0.9)
+    if u.look and r >= 4 and settings["graphics"] != "LOW":
+        lk = u.look
+        hr = max(2, int(r * 0.5))
+        pygame.draw.circle(canvas, SKIN_TONES[lk["skin"]], (ix, hy), hr)
+        if ht == 0 and lk["style"] != 0:
+            hc = HAIR_TONES[lk["hair"]]
+            pygame.draw.circle(canvas, hc, (ix, hy - hr // 3), max(1, hr - (0 if lk["style"] == 2 else 1)), 0)
+            pygame.draw.circle(canvas, SKIN_TONES[lk["skin"]], (ix + u.face * max(1, hr // 3), hy + hr // 4), max(1, hr - 2))
+        if lk.get("beard") and lk.get("sex", "M") != "F" and r >= 5:
+            pygame.draw.circle(canvas, HAIR_TONES[lk["hair"]], (ix, hy + hr), max(1, hr // 2))
+        if lk.get("sex") == "F" and lk["style"] >= 3 and r >= 5:
+            hc = HAIR_TONES[lk["hair"]]
+            if lk["style"] == 3:                          # ponytail
+                pygame.draw.line(canvas, hc, (ix - u.face * hr, hy), (ix - u.face * (hr + max(2, hr)), hy + hr), 2)
+            else:                                         # braid down the back
+                pygame.draw.line(canvas, hc, (ix - u.face * hr, hy), (ix - u.face * hr, hy + 2 * hr + 1), 2)
+    if ht > 0:
+        pygame.draw.circle(canvas, qshade(HELM_COL[ht], hq), (ix, hy), max(1, int(r * 0.5)))
+        if ht >= 4:
+            pygame.draw.line(canvas, base, (ix, hy - int(r * 0.4)),
+                             (ix + u.face * max(1, int(r * 0.4)), hy - int(r * 1.3)), 2)
+    # Shield.
+    stier, sq_ = u.kit["shield"]
+    if stier > 0 and u.kind in ("Infantry", "Spearmen"):
+        sw, sh = max(2, int(r * 0.55)), max(4, int(r * 1.6))
+        rect = pygame.Rect(ix + u.face * int(r * 0.9) - sw // 2, iy - sh // 2, sw, sh)
+        pygame.draw.rect(canvas, qshade(SHIELD_COL[stier], sq_), rect)
+        pygame.draw.rect(canvas, dark, rect, 1)
+    # Weapon.
+    wt, wq = u.kit["weapon"]
+    wc = qshade((min(235, 150 + wt * 16),) * 3, wq)
+    if u.kind == "Archers":
+        pygame.draw.line(canvas, (150, 110, 60), (ix + u.face * r, iy - r),
+                         (ix + u.face * r, iy + r), 2)
+    elif u.kind == "Spearmen":
+        pygame.draw.line(canvas, wc, (ix, iy), (ix + u.face * int(r * (2.4 + 0.1 * wt)),
+                                                 iy - int(r * 0.4)), 1)
+    elif u.kind == "Infantry":
+        pygame.draw.line(canvas, wc, (ix - u.face * 1, iy),
+                         (ix - u.face * int(r * (1.2 + 0.12 * wt)), iy - int(r * 0.8)), 1)
+    if aq == 2:
+        pygame.draw.circle(canvas, COLORS["gold"], (ix, iy), max(1, r // 3))
+    # Rank markers: veterans carry a gold pip, knights a gold ring.
+    if u.rank >= 1 and r >= 5 and z >= 1.0 and not u.support:
+        draw_rank_badge(ix, iy - r - 5, u.rank, max(2, min(5, r // 2)))
+    elif u.rank >= 4:
+        pygame.draw.circle(canvas, COLORS["gold"], (ix - r, iy - r), max(1, r // 4))
+    if u.swing > 0:
+        ex = ix + int(u.swing_dir[0] * (r + 9 * z + 3))
+        ey = iy + int(u.swing_dir[1] * (r + 9 * z + 3))
+        pygame.draw.line(canvas, (255, 240, 170), (ix, iy), (ex, ey), 2)
+    if u.inj >= 30 and r >= 4:
+        pygame.draw.line(canvas, (210, 50, 45), (ix - r // 2, iy - r // 2), (ix + r // 2, iy + r // 2), 2)
+    if z >= 1.8 and u.side == "player" and u.name:
+        draw_text(u.name, ix - 28, iy - r - 20, (235, 230, 200), TINY)
+    if u.hp < u.maxhp and z >= 0.9:
+        w = max(8, int(r * 2.2))
+        pygame.draw.rect(canvas, (30, 30, 30), (ix - w // 2, iy - r - 8, w, 3))
+        pygame.draw.rect(canvas, (90, 200, 90),
+                         (ix - w // 2, iy - r - 8, int(w * clamp(u.hp / u.maxhp, 0, 1)), 3))
+
+def draw_banner_drop(bn, t):
+    z = cam["zoom"]
+    sx, sy = w2s(bn["x"], bn["y"])
+    col = faction_color(bn["side"])
+    pygame.draw.line(canvas, (120, 90, 60), (int(sx - 12 * z), int(sy)), (int(sx + 14 * z), int(sy + 3 * z)), 2)
+    cloth = [(int(sx - 10 * z), int(sy)), (int(sx + 8 * z), int(sy + 2 * z)),
+             (int(sx + 10 * z), int(sy + 10 * z)), (int(sx - 6 * z), int(sy + 8 * z))]
+    pygame.draw.polygon(canvas, shade(col, 0.8), cloth)
+    pygame.draw.polygon(canvas, (25, 25, 25), cloth, 1)
+    pygame.draw.circle(canvas, COLORS["gold"], (int(sx), int(sy)),
+                       int((24 + 4 * math.sin(t * 3.0)) * z) + 1, 1)    # rally landmark
+
+def draw_signal(s, t):
+    p = (t - s["t0"]) / s["dur"]
+    if p < 0:
+        return
+    z = cam["zoom"]
+    x0, y0 = w2s(s["x0"], s["y0"])
+    x1, y1 = w2s(s["x1"], s["y1"])
+    mx, my = (x0 + x1) / 2.0, (y0 + y1) / 2.0 - 45 * z
+    pts = []
+    steps = 12
+    for i in range(steps + 1):
+        q = min(1.0, p) * i / float(steps)
+        a, b2, c = (1 - q) ** 2, 2 * q * (1 - q), q * q
+        pts.append((int(a * x0 + b2 * mx + c * x1), int(a * y0 + b2 * my + c * y1)))
+    if len(pts) >= 2:
+        pygame.draw.lines(canvas, s["color"], False, pts, 2)
+    pygame.draw.circle(canvas, (255, 255, 255), pts[-1], 4)
+    if p > 1.0:
+        pygame.draw.circle(canvas, s["color"], (int(x1), int(y1)),
+                           int((p - 1.0) * 60 * z) + 4, 2)
+
+def draw_squad_flags(b):
+    t = b["t"]
+    z = cam["zoom"]
+    for kind, sq in b["squads"]["player"].items():
+        cx, cy = squad_center(sq)
+        if cx is None:
+            continue
+        sx, sy = w2s(cx, cy)
+        sx, sy = int(sx), int(sy)
+        order = sq["order"]
+        col = ORDER_COLORS[order]
+        top = sy - int(34 + 8 * z)
+        pygame.draw.line(canvas, (120, 90, 60), (sx, sy - 14), (sx, top), 2)
+        pygame.draw.polygon(canvas, col, [(sx, top), (sx + 14, top + 5), (sx, top + 10)])
+        label = f"{kind[:3].upper()} {ORD_ABBR[order]}"
+        if sq["pending"]:
+            label += f" >{ORD_ABBR[sq['pending']['order']]} {max(0, sq['pending']['left']):.0f}s"
+        draw_text(label, sx + 16, top - 2, COLORS["white"], TINY)
+        if sq["flash"] > 0:
+            pygame.draw.circle(canvas, col, (sx, sy), int(16 + (0.9 - sq["flash"]) * 34), 2)
+        if sq["shock"] > 0:
+            k = 8 + int(3 * math.sin(t * 14.0))
+            pts = [(sx - k, top - 26), (sx + k, top - 26), (sx + k, top - 26 + k),
+                   (sx, top - 26 + 2 * k), (sx - k, top - 26 + k)]
+            pygame.draw.polygon(canvas, (200, 60, 50), pts, 2)
+            pygame.draw.line(canvas, (255, 230, 200), (sx - 2, top - 26), (sx + 2, top - 26 + k), 2)
+
+def draw_battlefield(b):
+    pygame.draw.rect(canvas, (28, 34, 26), FIELD)
+    canvas.set_clip(FIELD)
+    z = cam["zoom"]
+    t = b["t"]
+    x0, y0 = w2s(0, 0)
+    x1, y1 = w2s(WORLD_W, WORLD_H)
+    ground = pygame.Rect(int(x0), int(y0), int(x1 - x0), int(y1 - y0))
+    pygame.draw.rect(canvas, ground_color(b), ground)
+    low = settings["graphics"] == "LOW"
+    for i in range(1, 10):
+        if low:
+            break
+        sx, _ = w2s(i * WORLD_W / 10.0, 0)
+        if i % 2:
+            pygame.draw.line(canvas, (90, 120, 69), (int(sx), ground.top), (int(sx), ground.bottom), int(40 * z))
+    pygame.draw.rect(canvas, COLORS["gold"], ground, 2)
+    mx, _ = w2s(WORLD_W / 2.0, 0)
+    pygame.draw.line(canvas, (110, 140, 85), (int(mx), ground.top), (int(mx), ground.bottom), 1)
+    draw_env(b, low)
+    draw_marks(b, low)
+    draw_puddles(b, low)
+    draw_civilians(b)
+    for (cx, cy, side, kind, left) in (b["corpses"][-80:] if low else b["corpses"][-450:]):
+        sx, sy = w2s(cx, cy)
+        r = max(2, int(UNIT_STATS[kind]["r"] * z * clamp(left / 6.0, 0.4, 1)))
+        c = (95, 105, 135) if side == "player" else (140, 90, 80)
+        pygame.draw.line(canvas, c, (int(sx - r), int(sy - r)), (int(sx + r), int(sy + r)), 2)
+        pygame.draw.line(canvas, c, (int(sx - r), int(sy + r)), (int(sx + r), int(sy - r)), 2)
+    for bn in b["banners"]:
+        draw_banner_drop(bn, t)
+    for u in sorted([u for u in b["units"] if u.alive], key=lambda q: q.y):
+        draw_soldier(u)
+    draw_fx(b)
+    for s in b["signals"]:
+        draw_signal(s, t)
+    for a in b["arrows"]:
+        sx, sy = w2s(a["x"], a["y"])
+        pygame.draw.line(canvas, (235, 225, 190), (int(sx), int(sy)),
+                         (int(sx - a["vx"] * 9 * z), int(sy - a["vy"] * 9 * z)), 2)
+    for (ex, ey, et, crit) in (b["effects"][-12:] if low else b["effects"]):
+        sx, sy = w2s(ex, ey)
+        rad = int((3 + et * 30) * z) + 1
+        c = (255, 120, 90) if crit else ((255, 220, 120) if et < 0.18 else (220, 120, 70))
+        pygame.draw.circle(canvas, c, (int(sx), int(sy)), rad + (2 if crit else 0), 1)
+    draw_weather(b)
+    draw_formation_overlay(b)
+    draw_squad_flags(b)
+    draw_backup_markers(b)
+    canvas.set_clip(None)
+
+def losses_text(b, side):
+    d = b["dead"][side]
+    return f"Inf {d['Infantry']}  Arc {d['Archers']}  Spr {d['Spearmen']}  Cav {d['Cavalry']}"
+
+def draw_battle_hud(b):
+    pygame.draw.rect(canvas, (30, 32, 28), (0, 52, LOGICAL_W, 52))
+    p_now, e_now = troops_left(b, "player"), troops_left(b, "enemy")
+    draw_text("YOUR ARMY", 14, 56, COLORS["player"], SMALL)
+    draw_text(f"{p_now} troops", 14, 76, COLORS["white"], SMALL)
+    draw_text("ENEMY ARMY", 836, 56, COLORS["enemy"], SMALL)
+    draw_text(f"{e_now} troops", 836, 76, COLORS["white"], SMALL)
+    draw_text("BATTLE FOR " + b["name"].upper(), 300, 55, COLORS["gold"], SMALL)
+    draw_text(battle_phase(b) + f"   {int(b['t'])}s   {b['tactic'].get('player') or b['strategy']}", 300, 73, COLORS["white"], TINY)
+    p_hp, e_hp = active_hp(b, "player"), active_hp(b, "enemy")
+    frac = clamp(p_hp / max(1.0, p_hp + e_hp), 0, 1)
+    bar = pygame.Rect(270, 90, 420, 11)
+    pygame.draw.rect(canvas, COLORS["enemy"], bar)
+    pygame.draw.rect(canvas, COLORS["player"], (bar.x, bar.y, int(bar.w * frac), bar.h))
+    pygame.draw.rect(canvas, (20, 20, 20), bar, 1)
+    draw_text(f"{int(frac * 100)}%", bar.right + 8, 88, COLORS["white"], TINY)
+
+def draw_battle_controls(b):
+    pygame.draw.rect(canvas, (30, 32, 28), (0, 472, LOGICAL_W, 128))
+    draw_text("Your losses: " + losses_text(b, "player"), 12, 476, COLORS["player"], TINY)
+    draw_text("Enemy losses: " + losses_text(b, "enemy"), 12, 490, COLORS["enemy"], TINY)
+    cmd = b["cmd"]["player"]["Commander"]
+    if cmd.alive:
+        status, col = "ALIVE - orders reach squads after their discipline delay", COLORS["green"]
+    elif b["repl_done"]["player"]:
+        status, col = "FALLEN - a replacement officer leads", COLORS["gold"]
+    else:
+        status, col = "FALLEN - orders delayed until an officer steps forward", (230, 110, 90)
+    draw_text("Commander: " + status, 400, 476, col, TINY)
+    T = tactics_of(b, "player")
+    draw_text(f"{commander['name']}  L{commander['level']} {tactics_label(commander['level'])}"
+              f"  |  {b['style']['player']}: {b['tactic'].get('player') or b['strategy']}", 400, 490, COLORS["white"], TINY)
+    sb = b.get("settle")
+    if sb:
+        draw_text(f"{sb['type']} L{sb['level']} backs the defenders: +{int((sb['hp'] - 1) * 100)}% tough, "
+                  f"+{int((sb['dmg'] - 1) * 100)}% damage", 12, 492, (200, 230, 160), TINY)
+    draw_text("The commander directs the battle. You watch.", 12, 506, COLORS["grey"], TINY)
+    wx = b.get("weather", "Clear")
+    lay = b.get("layout") or {}
+    draw_text(f"Weather: {wx}  mud {int(b.get('mud', 0) * 100)}%   Formation: {lay.get('player') or 'standard line'}"
+              f"  |  enemy: {lay.get('enemy') or 'standard line'}", 12, 534, (190, 215, 235), TINY)
+    draw_text(f"Enemy commander: {tactics_label(b['tac']['enemy'])}  ({b['style']['enemy']}: "
+              f"{b['tactic'].get('enemy') or 'improvising'})", 12, 520,
+              COLORS["enemy"], TINY)
+    draw_text("Recent orders:", 400, 504, COLORS["gold"], TINY)
+    log = b["log"][-3:]
+    for i, (lt, text) in enumerate(reversed(log)):
+        draw_text(f"{int(lt)}s  {text}", 400 + (i // 2) * 270, 518 + (i % 2) * 14,
+                  COLORS["white"], TINY)
+    if T == 0:
+        draw_text("No officer in command", 700, 490, (230, 110, 90), TINY)
+    x, y = 12, 552
+    for key, label, w in [("B_PAUSE", "RESUME" if battle_paused else "PAUSE", 90),
+                          ("B_SPEED", f"SPEED {battle_speed}x", 90),
+                          ("B_ZOOMOUT", "ZOOM -", 66), ("B_ZOOMIN", "ZOOM +", 66),
+                          ("B_LEFT", "<", 44), ("B_RIGHT", ">", 44),
+                          ("B_UP", "^", 44), ("B_DOWN", "v", 44),
+                          ("B_RESET", "RESET", 70), ("B_SKIP", "SKIP", 70),
+                          ("B_SOUND", "SOUND ON" if settings["sound"] else "SOUND OFF", 90),
+                          ("B_FORM", "FORMS", 70)]:
+        button(key, label, x, y, w, 38, f=TINY)
+        x += w + 8
+
+def draw_result_overlay(b):
+    res = b["result"]
+    r = pygame.Rect(150, 110, 660, 350)
+    panel(r, (24, 26, 22))
+    pygame.draw.rect(canvas, COLORS["gold"], r, 3, border_radius=8)
+    col = {"VICTORY": COLORS["green"], "DEFEAT": COLORS["red"],
+           "RETREAT": COLORS["gold"]}[res["outcome"]]
+    draw_text(res["outcome"], r.x + 20, r.y + 14, col, TITLE)
+    draw_text(f"Duration: {int(res['time'])}s", r.x + 230, r.y + 26, COLORS["grey"], SMALL)
+    names = ["Infantry", "Archers", "Spearmen", "Cavalry"]
+    heads = [("Friendly casualties", res["friendly_dead"]),
+             ("Surviving soldiers", res["survivors"]),
+             ("Enemy casualties", res["enemy_dead"])]
+    for i, (title, data) in enumerate(heads):
+        yy = r.y + 66 + i * 24
+        draw_text(title + ":", r.x + 20, yy, COLORS["gold"], SMALL)
+        draw_text("   ".join(f"{n[:3]} {data[n]}" for n in names), r.x + 230, yy, COLORS["white"], SMALL)
+    yy = r.y + 146
+    draw_text("Rewards, promotions and territory", r.x + 20, yy, COLORS["gold"], SMALL)
+    for i, line in enumerate((res["rewards"] or ["No spoils this time."])[:6]):
+        draw_text(line[:92], r.x + 20, yy + 22 + i * 16, COLORS["white"], TINY)
+    yy = r.y + 266
+    draw_text("Equipment damage and salvage", r.x + 20, yy, COLORS["gold"], SMALL)
+    for i, line in enumerate((res["gear"] or ["No equipment was damaged."])[:3]):
+        draw_text(line[:92], r.x + 20, yy + 22 + i * 16, COLORS["white"], TINY)
+    button("B_CONTINUE", "CONTINUE", r.right - 190, r.y + 14, 170, 44, COLORS["green"])
+
+def draw_battle():
+    canvas.fill((30, 32, 28))
+    b = battle
+    if b is None:
+        draw_topbar()
+        draw_text("BATTLE VIEWER", 25, 70, COLORS["gold"])
+        draw_text("No battle is in progress. Launch one from the World Map.", 25, 108, COLORS["white"], SMALL)
+        if battle_report:
+            res = battle_report
+            draw_text(f"LAST BATTLE: {res['outcome']} at {res['name']}", 25, 160, COLORS["gold"], SMALL)
+            names = ["Infantry", "Archers", "Spearmen", "Cavalry"]
+            for i, (title, data) in enumerate([("Your casualties", res["friendly_dead"]),
+                                               ("Survivors", res["survivors"]),
+                                               ("Enemy casualties", res["enemy_dead"])]):
+                draw_text(title + ":  " + "   ".join(f"{n} {data[n]}" for n in names),
+                          25, 195 + i * 28, COLORS["white"], SMALL)
+            for i, line in enumerate((res["rewards"] + res["gear"])[:9]):
+                draw_text(line[:100], 25, 295 + i * 18, COLORS["grey"], TINY)
+        button("NAV_MAP", "OPEN WORLD MAP", 25, 500, 220, 44, COLORS["red"])
+        return
+    draw_battlefield(b)
+    draw_battle_hud(b)
+    draw_battle_controls(b)
+    draw_topbar()
+    if b["result"] is not None:
+        draw_result_overlay(b)
+
+# -------------------- DRAW: TREASURY ------------------------
+
+def draw_econ():
+    canvas.fill((44, 46, 40))
+    draw_topbar()
+    # ---- taxes
+    panel((14, 62, 300, 526))
+    draw_text("TAXES AND REALM", 28, 70, COLORS["gold"], SMALL)
+    for i, (name, mult, _) in enumerate(TAX_LEVELS):
+        button(f"T_RATE_{i}", name if name != "Crushing" else "Crush", 24 + i * 57, 94, 54, 30,
+               COLORS["green"] if tax_rate == i else COLORS["panel2"], TINY)
+    per_tick = tax_income()
+    draw_text(f"Tax rate: {TAX_LEVELS[tax_rate][0]}  (x{TAX_LEVELS[tax_rate][1]})", 28, 134,
+              COLORS["white"], SMALL)
+    draw_text(f"Taxes: about {int(per_tick * 12)} gold per minute", 28, 156, COLORS["gold"], TINY)
+    cc = class_counts()
+    for i, (k, v) in enumerate(cc.items()):
+        draw_text(f"{k}: {v}  (x{CLASS_YIELD[k]})", 28, 180 + i * 18, COLORS["white"], TINY)
+    draw_text(f"Unrest {int(unrest)}%  -> income x{unrest_mult():.2f}", 28, 262, COLORS["white"], TINY)
+    bar = pygame.Rect(28, 282, 262, 14)
+    pygame.draw.rect(canvas, (20, 20, 18), bar)
+    col = COLORS["green"] if unrest < 40 else COLORS["gold"] if unrest < 70 else COLORS["red"]
+    pygame.draw.rect(canvas, col, (bar.x, bar.y, int(bar.w * clamp(unrest, 0, 100) / 100.0), bar.h))
+    pygame.draw.rect(canvas, (90, 90, 80), bar, 1)
+    draw_text("Barracks, Watchtowers and a Town Hall calm the people.", 28, 302, COLORS["grey"], TINY)
+    draw_text("Unrest above 80% can cause riots.", 28, 318, COLORS["grey"], TINY)
+    n, rent = rent_per_minute()
+    draw_text(f"Territory rent: {n} lands, about {int(rent)} gold per minute", 28, 346,
+              COLORS["gold"], TINY)
+    draw_text("Rent travels to the capital in convoys.", 28, 362, COLORS["grey"], TINY)
+    draw_text(f"Convoys on the road: {len(convoys)}", 28, 382, COLORS["white"], TINY)
+    button("ESC_CYCLE", f"ESCORT LEVEL {escort_level}  ({GUARD_COST[escort_level]} gold / convoy)",
+           24, 404, 270, 34, COLORS["blue"], TINY)
+    draw_text("Escorts cut ambush losses. Markets raise rent.", 28, 444, COLORS["grey"], TINY)
+    draw_text(f"Raided lands: {raided_count()} (see World Map)", 28, 462, COLORS["white"], TINY)
+    # ---- contracts
+    panel((324, 62, 300, 526))
+    draw_text("CONTRACTS FOR HIRE", 338, 70, COLORS["gold"], SMALL)
+    if not contracts:
+        draw_text("No offers right now. Employers come and go.", 338, 100, COLORS["grey"], TINY)
+    for i, c in enumerate(contracts[:3]):
+        y = 94 + i * 100
+        pygame.draw.rect(canvas, COLORS["panel2"], (334, y, 280, 92), border_radius=6)
+        ok = qualified(c["kind"], c["rk"]) >= c["n"]
+        draw_text(f"{c['type']} - {c['employer']}", 342, y + 5, COLORS["gold"], TINY)
+        draw_text(f"{c['n']} {c['kind']} of Rank {c['rk']}+  ({qualified(c['kind'], c['rk'])} ready)",
+                  342, y + 23, COLORS["white"] if ok else (230, 110, 90), TINY)
+        draw_text(f"{c['secs']}s   pay {c['pay']}g   losses ~{int(c['risk'] * 100)}%",
+                  342, y + 40, COLORS["white"], TINY)
+        button(f"ACCEPT_{i}", "SEND REGIMENT", 342, y + 58, 150, 28,
+               COLORS["green"] if ok else (60, 60, 55), TINY)
+    draw_text("ON CONTRACT", 338, 400, COLORS["gold"], SMALL)
+    if not away:
+        draw_text("No regiments are away.", 338, 424, COLORS["grey"], TINY)
+    for i, a in enumerate(away[:4]):
+        cnt = sum(k for _, k in a["taken"])
+        draw_text(f"{cnt} {a['kind']} - {a['employer'][:16]}  {int(a['left'])}s", 338, 424 + i * 18,
+                  COLORS["white"], TINY)
+    # ---- market and log
+    panel((634, 62, 312, 526))
+    draw_text("MARKET", 648, 70, COLORS["gold"], SMALL)
+    if price_event:
+        draw_text(price_event["text"][:44], 648, 96, (240, 200, 90), TINY)
+        draw_text(f"{price_event['kind']} x{price_event['mult']}  ({int(price_event['left'])}s left)",
+                  648, 112, (240, 200, 90), TINY)
+    else:
+        draw_text("Prices are steady. Wars change them.", 648, 96, COLORS["grey"], TINY)
+    draw_text(f"Grain sells for {0.8 * price_mult('Grain'):.2f} gold each.", 648, 136, COLORS["white"], TINY)
+    button("SELL_FOOD", "SELL 20 FOOD", 648, 156, 150, 32, f=TINY)
+    draw_text("RAW MATERIALS (buy 10)", 648, 198, COLORS["gold"], SMALL)
+    for i, nm in enumerate(RAW_PRICES):
+        button("BUYRAW_" + nm, f"{nm} {RAW_PRICES[nm] * 10}g", 648 + (i % 2) * 154, 220 + (i // 2) * 32, 148, 28,
+               COLORS["panel2"], TINY)
+    draw_text("Gear exports: Armory > Inventory (SELL),", 648, 354, COLORS["white"], TINY)
+    draw_text("or Armory > Quotas (EXPORT) for automatic sales.", 648, 370, COLORS["white"], TINY)
+    draw_text("RECENT EVENTS", 648, 396, COLORS["gold"], SMALL)
+    for i, line in enumerate(event_log[-4:]):
+        for k, part in enumerate(wrap_text(line, 44)[:2]):
+            draw_text(part, 648, 420 + i * 36 + k * 15, COLORS["white"], TINY)
+
+def econ_button(key):
+    global tax_rate, escort_level, quota_pick, quota_scroll, state
+    global quota_dd, quota_dd_slot, quota_dd_page
+    if key.startswith("T_RATE_"):
+        tax_rate = int(key[7:])
+        notify("Tax rate: " + TAX_LEVELS[tax_rate][0])
+    elif key == "ESC_CYCLE":
+        escort_level = (escort_level + 1) % 4
+    elif key.startswith("ACCEPT_"):
+        accept_contract(int(key[7:]))
+    elif key == "SELL_FOOD":
+        sell_food(20)
+    elif key.startswith("BUYRAW_"):
+        if key[7:] in RAW_PRICES:
+            buy_raw(key[7:])
+    elif key.startswith("SELL_"):
+        name = key[5:]
+        gold = sell_item(name, 1)
+        notify(f"Exported {name} for {gold} gold.")
+    elif key == "RELIEVE":
+        start_relief(*selected_tile)
+    elif key == "BRIBE":
+        bribe_raiders(*selected_tile)
+    elif key.startswith("QUP_"):
+        quota_targets[key[4:]] = min(200, quota_targets.get(key[4:], 0) + 5)
+    elif key.startswith("QDN_"):
+        name = key[4:]
+        quota_targets[name] = quota_targets.get(name, 0) - 5
+        if quota_targets[name] <= 0:
+            del quota_targets[name]
+            export_flags.discard(name)
+    elif key.startswith("QEXP_"):
+        name = key[5:]
+        if name in export_flags:
+            export_flags.discard(name)
+        else:
+            export_flags.add(name)
+    elif key.startswith("QDEL_"):
+        quota_targets.pop(key[5:], None)
+        export_flags.discard(key[5:])
+    elif key == "QDD_OPEN":
+        quota_dd = not quota_dd
+        quota_dd_page = 0
+    elif key.startswith("QDD_SLOT_"):
+        quota_dd_slot = int(key[9:])
+        quota_dd_page = 0
+    elif key == "QDD_NEXT":
+        quota_dd_page += 1
+    elif key == "QDD_PREV":
+        quota_dd_page = max(0, quota_dd_page - 1)
+    elif key.startswith("QDD_LOCK_"):
+        nm = key[9:]
+        if nm in ITEMS:
+            notify(f"{nm} needs metallurgy tier {ITEMS[nm][1]} (RESEARCH).")
+    elif key.startswith("QDD_PICK_"):
+        name = key[9:]
+        if name in ITEMS:
+            quota_targets[name] = 10
+            quota_dd = False
+            notify(f"Quota added: {name} x10 (use +5 / -5 to change it).")
+    elif key == "Q_NEXT":
+        quota_pick += 1
+    elif key == "Q_ADD":
+        avail = quota_choices()
+        if avail:
+            quota_targets[avail[quota_pick % len(avail)]] = 10
+            quota_pick = 0
+    elif key == "Q_SUP":
+        quota_scroll = max(0, quota_scroll - 1)
+    elif key == "Q_SDN":
+        quota_scroll = min(quota_scroll + 1, max(0, len(quota_targets) - 6))
+    elif key == "NAV_ECON":
+        state = "ECON"
+    else:
+        return False
+    return True
+
+# -------------------- DRAW: ARMY TAB ------------------------
+
+army_tab = "ROSTER"
+army_filter = 0
+rank_filter = None
+army_scroll = 0
+sel_soldier = None
+LEGION_NAMES = {"Infantry": "Iron Vanguard", "Spearmen": "Pike Wall",
+                "Archers": "Greenfeather Archers", "Cavalry": "Red Lancers"}
+FILTERS = ["ALL", "Infantry", "Spearmen", "Archers", "Cavalry", "INJURED"]
+
+def draw_portrait(cx, cy, s, look, kind="Infantry", rank=1, color=None):
+    # A little bust of the soldier: scale s is roughly the head radius.
+    body = color or COLORS["player"]
+    fem = look.get("sex", "M") == "F"
+    sc = BUILD_SCALE.get(look.get("build", "average"), 1.0) * (0.92 if fem else 1.0)
+    skin = SKIN_TONES[look["skin"]]
+    hair = HAIR_TONES[look["hair"]]
+    if look["style"] == 4 and fem:                       # a braid hangs behind the shoulder
+        for k in range(5):
+            pygame.draw.circle(canvas, hair, (cx - int(s * 0.95) - k // 3, cy + int(s * (0.5 + 0.38 * k))),
+                               max(1, int(s * 0.2)))
+    if fem:                                              # narrow shoulders, flared skirt
+        sk = [(cx - int(s * 0.7), cy + int(s * 1.2)), (cx + int(s * 0.7), cy + int(s * 1.2)),
+              (cx + int(s * 1.9 * sc), cy + int(s * 3.4)), (cx - int(s * 1.9 * sc), cy + int(s * 3.4))]
+        pygame.draw.polygon(canvas, body, sk)
+        pygame.draw.polygon(canvas, (30, 28, 24), sk, 1)
+        pygame.draw.ellipse(canvas, body, (cx - int(s * 1.0), cy + int(s * 1.0), int(s * 2.0), int(s * 1.6)))
+        pygame.draw.line(canvas, shade(body, 0.55), (cx - int(s * 0.75), cy + int(s * 2.0)), (cx + int(s * 0.75), cy + int(s * 2.0)), 2)
+    else:                                                # broad shoulders
+        pygame.draw.ellipse(canvas, body, (cx - int(s * 2.0 * sc), cy + int(s * 1.1), int(s * 4.0 * sc), int(s * 1.9)))
+        pygame.draw.ellipse(canvas, (30, 28, 24), (cx - int(s * 2.0 * sc), cy + int(s * 1.1), int(s * 4.0 * sc), int(s * 1.9)), 1)
+        pygame.draw.circle(canvas, body, (cx, cy + int(s * 1.9)), int(s * 1.5 * sc))
+    if fem:                                              # a lighter collar marks the tunic's neckline
+        pygame.draw.circle(canvas, shade(body, 1.3), (cx, cy + int(s * 1.15)), max(1, int(s * 0.28)))
+    pygame.draw.circle(canvas, skin, (cx, cy), int(s))
+    if look["style"] in (3, 4) and fem:
+        pygame.draw.circle(canvas, hair, (cx, cy - int(s * 0.3)), int(s * 0.95))
+        pygame.draw.circle(canvas, skin, (cx, cy + int(s * 0.2)), int(s * 0.78))
+        if look["style"] == 3:                            # ponytail swings out behind the head
+            pygame.draw.circle(canvas, hair, (cx + int(s * 1.0), cy + int(s * 0.1)), max(2, int(s * 0.32)))
+            pygame.draw.line(canvas, hair, (cx + int(s * 0.7), cy - int(s * 0.3)),
+                             (cx + int(s * 1.1), cy + int(s * 0.6)), max(1, int(s * 0.25)))
+    elif look["style"] == 1:
+        pygame.draw.circle(canvas, hair, (cx, cy - int(s * 0.35)), int(s * 0.85))
+        pygame.draw.circle(canvas, skin, (cx, cy + int(s * 0.15)), int(s * 0.8))
+    elif look["style"] == 2:
+        pygame.draw.circle(canvas, hair, (cx, cy - int(s * 0.3)), int(s * 1.02))
+        pygame.draw.rect(canvas, hair, (cx - int(s), cy - int(s * 0.3), int(s * 0.35), int(s * 1.4)))
+        pygame.draw.rect(canvas, hair, (cx + int(s * 0.65), cy - int(s * 0.3), int(s * 0.35), int(s * 1.4)))
+        pygame.draw.circle(canvas, skin, (cx, cy + int(s * 0.2)), int(s * 0.78))
+    if look.get("beard") and not fem:
+        pygame.draw.circle(canvas, hair, (cx, cy + int(s * 0.7)), int(s * 0.5))
+    pygame.draw.circle(canvas, (30, 28, 24), (cx - int(s * 0.35), cy - int(s * 0.1)), max(1, int(s * 0.1)))
+    pygame.draw.circle(canvas, (30, 28, 24), (cx + int(s * 0.35), cy - int(s * 0.1)), max(1, int(s * 0.1)))
+    if fem and s >= 8:                                    # lashes and lips on larger portraits
+        for ex in (-0.35, 0.35):
+            pygame.draw.line(canvas, (30, 28, 24), (cx + int(s * (ex - 0.14)), cy - int(s * 0.2)),
+                             (cx + int(s * (ex + 0.14)), cy - int(s * 0.2)), 1)
+        pygame.draw.circle(canvas, (190, 90, 90), (cx, cy + int(s * 0.45)), max(1, int(s * 0.1)))
+    if rank >= 1:
+        draw_rank_badge(cx + int(s * 1.25), cy - int(s * 0.7), rank, max(3, int(s * 0.3)))
+
+def filtered_roster():
+    f = FILTERS[army_filter]
+    rows = [s for s in roster if (f == "ALL" or (f == "INJURED" and s["inj"] >= 1)
+            or s["kind"] == f) and (rank_filter is None or s["rank"] == rank_filter)]
+    rows.sort(key=lambda s: (-s["rank"], -s["kills"], s["id"]))
+    return rows
+
+def bar(x, y, w, frac, color, label=None):
+    pygame.draw.rect(canvas, (20, 20, 18), (x, y, w, 8))
+    pygame.draw.rect(canvas, color, (x, y, int(w * clamp(frac, 0, 1)), 8))
+    pygame.draw.rect(canvas, (90, 90, 80), (x, y, w, 8), 1)
+    if label:
+        draw_text(label, x + w + 6, y - 3, COLORS["white"], TINY)
+
+def draw_army():
+    canvas.fill((44, 46, 40))
+    draw_topbar()
+    for i, tab in enumerate(["ROSTER", "COMMANDERS", "SECURITY", "GUARDS", "LEGIONS"]):
+        button("ARMYTAB_" + tab, tab, 14 + i * 156, 58, 148, 32,
+               COLORS["green"] if army_tab == tab else COLORS["panel2"], TINY)
+    if battle is not None and battle["result"] is None:
+        button("NAV_BATTLE", "WATCH BATTLE", 796, 58, 150, 32, COLORS["red"], TINY)
+    elif battle is not None:
+        button("NAV_BATTLE", "BATTLE RESULT", 796, 58, 150, 32, COLORS["gold"], TINY)
+    draw_text(f"Soldiers {army_total()} (reserve {reserve_count()})   Civilians {civilians()}   Wounded {injured_count(30)}",
+              14, 94, COLORS["white"], TINY)
+    if army_tab == "ROSTER":
+        draw_roster_tab()
+    elif army_tab == "COMMANDERS":
+        draw_commanders_tab()
+    elif army_tab == "SECURITY":
+        draw_security_tab()
+    elif army_tab == "GUARDS":
+        draw_guards_tab()
+    else:
+        draw_legions_tab()
+
+def draw_roster_tab():
+    global sel_soldier
+    panel((14, 110, 570, 478))
+    button("ARMY_FILTER", "SHOW: " + FILTERS[army_filter], 24, 116, 190, 28, COLORS["blue"], TINY)
+    rows = filtered_roster()
+    draw_text(f"{len(rows)} soldiers" + (f" (Rank {rank_filter})" if rank_filter is not None else ""), 230, 122, COLORS["grey"], TINY)
+    button("ARMY_UP", "UP", 470, 116, 50, 28, f=TINY)
+    button("ARMY_DN", "DN", 526, 116, 50, 28, f=TINY)
+    # every rank 0-8 is always listed, even with nobody in it; tap one to filter
+    for rk in range(9):
+        cx0 = 22 + rk * 62
+        n_r = sum(ranks[k][rk] for k in army)
+        on = rank_filter == rk
+        cell = pygame.Rect(cx0, 148, 58, 40)
+        pygame.draw.rect(canvas, COLORS["green"] if on else COLORS["panel2"], cell, border_radius=4)
+        draw_rank_badge(cx0 + 10, 158, rk, 4)
+        draw_text(f"R{rk}", cx0 + 22, 150, COLORS["gold"], TINY)
+        draw_text(RANK_SHORT[rk][:7], cx0 + 3, 164, COLORS["grey"], TINY)
+        draw_text(str(n_r), cx0 + 36, 150, COLORS["white"] if n_r else (110, 110, 100), TINY)
+        buttons["RANKF_" + str(rk)] = cell
+    for i, s in enumerate(rows[army_scroll:army_scroll + 9]):
+        y = 194 + i * 43
+        r = pygame.Rect(22, y, 554, 40)
+        pygame.draw.rect(canvas, COLORS["green"] if sel_soldier == s["id"] else COLORS["panel2"],
+                         r, border_radius=5)
+        draw_portrait(44, y + 14, 9, s["look"], s["kind"], s["rank"])
+        draw_text(s["name"], 66, y + 3, COLORS["white"], SMALL)
+        draw_text(f"{s['kind']}  R{s['rank']} {RANK_SHORT[s['rank']]}", 66, y + 22, COLORS["grey"], TINY)
+        sk, di = eff_skill(s), eff_disc(s)
+        draw_text(f"Skill {sk}  Disc {di}", 310, y + 4, COLORS["gold"], TINY)
+        draw_text(f"{s['kills']} kills  " + duty_label(s["duty"]), 310, y + 22, COLORS["white"], TINY)
+        col = COLORS["green"] if s["inj"] < 30 else COLORS["gold"] if s["inj"] < 70 else COLORS["red"]
+        bar(420, y + 8, 100, s["inj"] / 100.0, col)
+        draw_text(inj_status(s["inj"]), 428, y + 22, COLORS["white"], TINY)
+        buttons["SOL_" + str(s["id"])] = r
+    panel((594, 110, 352, 478))
+    s = by_id(sel_soldier) if sel_soldier else None
+    if s is None and rows:
+        s = rows[0]
+        sel_soldier = s["id"]
+    if s is None:
+        draw_text("No soldiers match.", 612, 130, COLORS["grey"], SMALL)
+        return
+    draw_portrait(690, 175, 34, s["look"], s["kind"], s["rank"])
+    draw_text(s["name"], 748, 140, COLORS["gold"], FONT)
+    draw_text(f"{s['kind']}  -  " + duty_label(s["duty"]), 748, 168, COLORS["white"], SMALL)
+    draw_rank_badge(900, 150, s["rank"], 7)
+    draw_text(f"Rank {s['rank']}: {RANKS[s['rank']][0]}", 612, 262, COLORS["white"], TINY)
+    sk, di = eff_skill(s), eff_disc(s)
+    draw_text("Skill", 612, 288, COLORS["white"], SMALL)
+    bar(690, 292, 170, sk / 10.0, COLORS["gold"], f"{sk}/10  +{int(skill_progress(s) * 100)}%")
+    draw_text("Discipline", 612, 312, COLORS["white"], SMALL)
+    bar(690, 316, 170, di / 10.0, COLORS["blue"], f"{di}/10  +{int(disc_progress(s) * 100)}%")
+    draw_text("Condition", 612, 336, COLORS["white"], SMALL)
+    bar(690, 340, 170, 1.0 - s["inj"] / 100.0,
+        COLORS["green"] if s["inj"] < 30 else COLORS["gold"] if s["inj"] < 70 else COLORS["red"],
+        inj_status(s["inj"]))
+    lines = [f"Crit chance  {int(SKILL_CRIT[sk - 1] * 100)}%",
+             f"Parry chance  {int(SKILL_PARRY[sk - 1] * 100)}%",
+             f"Hit vs equal foe  80%  (+5% per skill level)",
+             f"Damage  x{0.75 + 0.05 * sk:.2f}",
+             f"Rout point  {('never' if DISC_BREAK[di - 1] is None else str(int(DISC_BREAK[di - 1] * 100)) + '% dead')}",
+             f"Order delay  {DISC_DELAY[di - 1]:.1f}s",
+             f"Kills {s['kills']}   Battles {s['battles']}"]
+    for i, line in enumerate(lines):
+        draw_text(line, 612, 372 + i * 20, COLORS["white"], TINY)
+    draw_text("Ability: " + SKILL_ABILITIES[sk - 1][0], 612, 516, COLORS["gold"], TINY)
+    draw_text(SKILL_ABILITIES[sk - 1][1][:58], 612, 532, COLORS["white"], TINY)
+    if sk < 10:
+        draw_text(f"Next (Skill {sk + 1}): " + SKILL_ABILITIES[sk][0] + (" - battles only" if sk + 1 > YARD_SKILL_CAP else ""),
+                  612, 548, COLORS["grey"], TINY)
+    if s["inj"] >= 70:
+        draw_text("Bedridden: will not fight until healed.", 612, 566, (230, 110, 90), TINY)
+    elif s["inj"] >= 30:
+        draw_text("Wounded: weaker, slower and less tough.", 612, 566, COLORS["gold"], TINY)
+    else:
+        draw_text("Drill to Skill 6 / Discipline 5; battle teaches the rest.", 612, 566, COLORS["grey"], TINY)
+
+def draw_commanders_tab():
+    panel((14, 110, 466, 478))
+    T = player_tactics()
+    draw_portrait(70, 160, 30, {"skin": 1, "hair": 4, "style": 1, "beard": True}, "Commander", 8)
+    draw_text(commander["name"], 130, 128, COLORS["gold"], FONT)
+    draw_text(f"Level {commander['level']}  -  {tactics_label(T)} tactics", 130, 158, COLORS["white"], SMALL)
+    bar(130, 186, 220, commander["xp"] / float(3 * commander["level"]), COLORS["gold"],
+        f"XP {commander['xp']}/{3 * commander['level']}")
+    draw_text("The commander picks the battle plan and gives every order.", 28, 230, COLORS["white"], TINY)
+    draw_text(f"Thinks every {max(1.0, 7.5 - 0.65 * T):.1f}s.   Mistake chance "
+              f"{int(clamp(0.6 - 0.055 * T, 0.03, 0.6) * 100)}%.", 28, 250, COLORS["white"], TINY)
+    draw_text("Orders known:", 28, 280, COLORS["gold"], SMALL)
+    for i, o in enumerate(repertoire(T)):
+        draw_text(o.title(), 40 + (i % 3) * 140, 306 + (i // 3) * 22, ORDER_COLORS[o], TINY)
+    st = commander.get("style", "Counter-Puncher")
+    draw_text("Style: " + st, 28, 346, COLORS["gold"], SMALL)
+    for i, line in enumerate(wrap_text(STYLES[st]["info"], 52)[:2]):
+        draw_text(line, 28, 368 + i * 16, COLORS["white"], TINY)
+    for i, line in enumerate(wrap_text("Favours: " + ", ".join(STYLES[st]["tactics"]), 56)[:3]):
+        draw_text(line, 28, 404 + i * 15, COLORS["grey"], TINY)
+    draw_text("RIVAL KINGDOMS", 28, 450, COLORS["gold"], SMALL)
+    for i, (house, col) in enumerate(HOUSES.items()):
+        tiles = [territories[y][x] for (x, y) in kingdom_tiles() if territories[y][x].get("house") == house]
+        pygame.draw.rect(canvas, col, (28, 478 + i * 20, 12, 12))
+        draw_text(f"{house}: {len(tiles)} lands, strength {sum(t['strength'] for t in tiles)}",
+                  48, 476 + i * 20, COLORS["white"], TINY)
+    inv = [t for row in territories for t in row if t.get("invade") and t["raid"] > 0]
+    for i, t in enumerate(inv[:2]):
+        draw_text(f"INVASION: {t['raid_house']} -> {t['name']}  {int(t['raid'])}s", 28, 548 + i * 16,
+                  (230, 110, 90), TINY)
+    panel((490, 110, 456, 478))
+    draw_text("HIRED COMMANDERS (" + str(len(hired)) + "/4)", 504, 118, COLORS["gold"], SMALL)
+    used = {L["cmd"]: L["name"] for L in legions}
+    for i, c in enumerate(hired[:4]):
+        y = 144 + i * 44
+        pygame.draw.rect(canvas, COLORS["panel2"], (500, y, 436, 40), border_radius=5)
+        draw_portrait(522, y + 12, 8, c["look"], "Commander", 8)
+        draw_text(f"{c['name']}  L{c['level']}", 544, y + 2, COLORS["white"], TINY)
+        draw_text(f"{c['style'][:16]}  loyalty {int(c['loyalty'])}  " + (used.get(c["id"]) or "free"),
+                  544, y + 20, COLORS["grey"], TINY)
+        button("CMD_DISMISS_" + str(c["id"]), "DISMISS", 850, y + 6, 80, 28, (110, 60, 50), TINY)
+    draw_text("CANDIDATES FOR HIRE", 504, 330, COLORS["gold"], SMALL)
+    for i, c in enumerate(candidates[:3]):
+        y = 356 + i * 52
+        pygame.draw.rect(canvas, COLORS["panel2"], (500, y, 436, 48), border_radius=5)
+        draw_portrait(522, y + 14, 9, c["look"], "Commander", 8)
+        draw_text(f"{c['name']}  L{c['level']}", 544, y + 3, COLORS["white"], TINY)
+        draw_text(f"{c['style'][:18]} / {c['trait']}  loy {int(c['loyalty'])}  {c['cost']}g", 544, y + 24,
+                  COLORS["gold"], TINY)
+        button("CMD_HIRE_" + str(i), "HIRE", 850, y + 9, 80, 30, COLORS["green"], TINY)
+    draw_text("Hired commanders lead legions. Better = better tactics,", 504, 520, COLORS["grey"], TINY)
+    draw_text("but low loyalty may ignore orders. New faces arrive yearly.", 504, 538, COLORS["grey"], TINY)
+
+terr_scroll = 0
+
+def duty_label(d):
+    if d == "reserve":
+        return "Reserve"
+    kind, _, rest = d.partition(":")
+    if kind == "sec":
+        return "Security"
+    if kind == "grd":
+        return "Guard"
+    L = legion_by_id(int(rest)) if rest.isdigit() else None
+    return "Legion" if L is None else L["name"][:14]
+
+def owned_tiles(include_capital):
+    out = []
+    for y in range(MAP_H):
+        for x in range(MAP_W):
+            t = territories[y][x]
+            if t["owner"] == 1 and (include_capital or (x, y) != CAPITAL):
+                out.append((x, y))
+    return out
+
+cv_scroll = 0
+
+def draw_security_tab():
+    panel((14, 110, 400, 478))
+    draw_text("REALM SECURITY", 28, 118, COLORS["gold"], SMALL)
+    rows = [("Watchtowers", blevels["Watchtower"]), ("Walls", blevels["Walls"]),
+            ("Gatehouses", blevels["Gatehouse"]), ("Barracks", blevels["Barracks"])]
+    for i, (k, v) in enumerate(rows):
+        draw_text(f"{k}: level total {v}", 28, 146 + i * 20, COLORS["white"], TINY)
+    draw_text(f"Ambush risk x{defence_mult():.2f}   Auto-legion cover x{legion_cover():.2f}", 28, 234,
+              COLORS["white"], TINY)
+    draw_text(f"Defence vs invasion: {int(defence_strength())}   Unrest {int(unrest)}%", 28, 252,
+              COLORS["white"], TINY)
+    button("ESC_CYCLE", f"HIRED ESCORT LEVEL {escort_level}  ({GUARD_COST[escort_level]}g)",
+           28, 276, 360, 32, COLORS["blue"], TINY)
+    button("ESC_SIZE", f"SQUAD PER CONVOY: {escort_size} soldiers" if escort_size else "SQUAD PER CONVOY: none",
+           28, 314, 360, 32, COLORS["green"], TINY)
+    for i, line in enumerate(wrap_text("Every convoy gets its OWN squad when it leaves (fast riders and Rank 2-3 "
+            "first). If bandits ambush it, the squad fights in a ring around the cart; with 3+ "
+            "fit members you can watch the fight. The squad returns to reserve when the convoy "
+            "arrives. At least 5 soldiers always stay home.", 46)):
+        draw_text(line, 28, 356 + i * 17, COLORS["grey"], TINY)
+    draw_text(f"Reserve available: {reserve_count()}   On convoys: "
+              f"{sum(1 for s in roster if s['duty'].startswith('esc'))}", 28, 470, COLORS["gold"], SMALL)
+    draw_swatches("sec", 28, 548, team_colors["sec"], "SECURITY SHIRT COLOUR")
+    panel((424, 110, 522, 478))
+    draw_text("CONVOYS ON THE ROAD", 436, 118, COLORS["gold"], SMALL)
+    button("TERR_UP", "UP", 840, 114, 44, 26, f=TINY)
+    button("TERR_DN", "DN", 890, 114, 44, 26, f=TINY)
+    if not convoys:
+        for i, line in enumerate(wrap_text("No convoys are travelling. Territories send one when their stock "
+                "is big enough; each gets a squad of the size set on the left.", 52)):
+            draw_text(line, 436, 150 + i * 17, COLORS["grey"], TINY)
+    for i, cv in enumerate(convoys[terr_scroll:terr_scroll + 10]):
+        yy = 146 + i * 43
+        pygame.draw.rect(canvas, COLORS["panel2"], (432, yy, 506, 40), border_radius=5)
+        n = duty_count(esc_duty(cv))
+        draw_text(cv_label(cv), 442, yy + 4, COLORS["white"], TINY)
+        draw_text(f"at {cv_pos_name(cv)}   cargo {int(sum(cv['cargo'].values()))}", 442, yy + 22,
+                  COLORS["grey"], TINY)
+        draw_text(f"Squad {n}", 640, yy + 4, COLORS["gold"] if n else COLORS["grey"], TINY)
+        draw_text("held in ambush" if cv.get("hold") else ("guarded" if n >= 3 else "light guard" if n else "unguarded"),
+                  640, yy + 22, COLORS["grey"], TINY)
+        button(f"CVSQ_DN_{cv['id']}", "-5", 740, yy + 5, 90, 30, f=TINY)
+        button(f"CVSQ_UP_{cv['id']}", "+5", 838, yy + 5, 90, 30, COLORS["green"], TINY)
+
+def draw_guards_tab():
+    panel((14, 110, 400, 478))
+    draw_text("CIVILIANS AND GUARDS", 28, 118, COLORS["gold"], SMALL)
+    mil = sum(ranks[k][0] for k in army)
+    draw_text(f"Population {population}: civilians {civilians()}, soldiers {army_total()}", 28, 146,
+              COLORS["white"], TINY)
+    draw_text(f"Militia (Rank 0) {mil}   Reserve {reserve_count()}", 28, 166, COLORS["white"], TINY)
+    draw_text(f"Labour at {int(labor_mult() * 100)}%  Battle support {int(support_level() * 100)}%", 28, 190,
+              COLORS["white"], TINY)
+    button("EMUSTER", "EMERGENCY MUSTER (+5 militia)", 28, 220, 360, 34, (110, 80, 50), TINY)
+    for i, line in enumerate(wrap_text("GUARDS defend one territory. GARRISON stands inside and "
+            "defeats blockades and invasions there. PATROL sweeps the roads, clearing bandits before "
+            "they ambush. Guards lower unrest and are best as cheap Rank 0-2 militia, spears and "
+            "archers. They fight before the realm's own defences.", 46)):
+        draw_text(line, 28, 276 + i * 17, COLORS["grey"], TINY)
+    total = sum(1 for s in roster if s["duty"].startswith("grd"))
+    draw_text(f"Guards posted: {total}", 28, 400, COLORS["gold"], SMALL)
+    for i, t in enumerate([t for row in territories for t in row if t["owner"] == 1 and t["raid"] > 0][:4]):
+        draw_text(f"Under threat: {t['name']} ({int(t['raid'])}s)", 28, 430 + i * 18, (230, 110, 90), TINY)
+    draw_swatches("grd", 28, 548, team_colors["grd"], "GUARD SHIRT COLOUR")
+    cpl = blevels["Command Post"]
+    draw_text("Command Post L%d keeps each KEEP number posted." % cpl if cpl else "Build a Command Post to use KEEP numbers.", 28, 506, (190, 215, 235), TINY)
+    panel((424, 110, 522, 478))
+    draw_text("GUARDS BY TERRITORY", 436, 118, COLORS["gold"], SMALL)
+    tl = owned_tiles(True)
+    button("TERR_UP", "UP", 840, 114, 44, 26, f=TINY)
+    button("TERR_DN", "DN", 890, 114, 44, 26, f=TINY)
+    for i, (x, y) in enumerate(tl[terr_scroll:terr_scroll + 10]):
+        yy = 146 + i * 43
+        t = territories[y][x]
+        pygame.draw.rect(canvas, COLORS["panel2"], (432, yy, 506, 40), border_radius=5)
+        n = duty_count(tile_key("grd", x, y))
+        draw_text(t["name"][:14], 442, yy + 4, COLORS["white"], TINY)
+        draw_text(f"Guards {n}", 442, yy + 22, COLORS["gold"] if n else COLORS["grey"], TINY)
+        button(f"GRD_MODE_{x}_{y}", t.get("guard_mode", "GARRISON"), 530, yy + 5, 110, 30,
+               COLORS["blue"], TINY)
+        button(f"GRD_DN_{x}_{y}", "-5", 650, yy + 5, 60, 30, f=TINY)
+        button(f"GRD_UP_{x}_{y}", "+5", 780, yy + 5, 70, 30, COLORS["green"], TINY)
+        dtk = tile_key("grd", x, y)
+        button(f"DT_GRD_{x}_{y}", duty_target_text(dtk), 858, yy + 5, 76, 30,
+               COLORS["blue"] if dtk in duty_targets else COLORS["panel2"], TINY)
+
+def tile_name(pos):
+    try:
+        return territories[pos[1]][pos[0]]["name"]
+    except Exception:
+        return "?"
+
+def draw_legions_tab():
+    panel((14, 110, 300, 478))
+    draw_text("LEGIONS (" + str(len(legions)) + "/4)", 28, 118, COLORS["gold"], SMALL)
+    for i, L in enumerate(legions):
+        y = 146 + i * 54
+        n = duty_count("leg:%d" % L["id"])
+        pygame.draw.rect(canvas, COLORS["green"] if sel_legion == L["id"] else COLORS["panel2"],
+                         (22, y, 284, 50), border_radius=5)
+        draw_text(L["name"], 32, y + 4, COLORS["white"], SMALL)
+        draw_text(f"{n} soldiers  -  {L['mission'][:18]}", 32, y + 26, COLORS["grey"], TINY)
+        buttons["LEG_SEL_" + str(L["id"])] = pygame.Rect(22, y, 284, 50)
+    button("LEG_NEW", "NEW LEGION", 28, 372, 272, 34, COLORS["green"], TINY)
+    draw_text(f"Reserve available: {reserve_count()}", 28, 420, COLORS["gold"], TINY)
+    for i, line in enumerate(wrap_text("A legion is a named field army with a commander and a "
+            "standing mission. It costs upkeep gold and needs 5+ fit soldiers. Low-loyalty "
+            "commanders may ignore orders.", 36)):
+        draw_text(line, 28, 450 + i * 16, COLORS["grey"], TINY)
+    L = legion_by_id(sel_legion) if sel_legion else None
+    draw_swatches("leg", 28, 540, (L.get("color") or team_colors["leg"]) if L else team_colors["leg"], "SHIRT COLOUR (this legion)", 10)
+    panel((322, 110, 624, 478))
+    if L is None:
+        draw_text("Create a legion, then add soldiers and a mission.", 336, 130, COLORS["grey"], SMALL)
+        return
+    ids = duty_ids("leg:%d" % L["id"])
+    draw_text(L["name"], 336, 118, COLORS["gold"], FONT)
+    cmd = cmd_by_id(L["cmd"]) if L["cmd"] else None
+    button("LEG_CMD", "COMMANDER: " + (cmd["name"][:22] if cmd else "none (T2)"), 336, 152, 290, 34,
+           COLORS["blue"], TINY)
+    button("LEG_MIS", "MISSION: " + L["mission"], 636, 152, 296, 34, COLORS["blue"], TINY)
+    if L["mission"] in MISSION_NEEDS_TARGET:
+        button("LEG_TGT", "TARGET: " + tile_name(L["target"]), 336, 194, 290, 34, COLORS["blue"], TINY)
+    elif L["mission"] == "Auto (all duties)":
+        button("LEG_STANCE", "STANCE: " + L.get("stance", "BALANCED"), 336, 194, 290, 34, COLORS["blue"], TINY)
+    draw_text("Status: " + L["status"], 636, 204, COLORS["white"], TINY)
+    draw_text(f"Soldiers {len(ids)}   Strength {int(force_value(ids))}   At {tile_name(L['pos'])}",
+              336, 240, COLORS["white"], SMALL)
+    for i, kind in enumerate(UNIT_ORDER):
+        y = 270 + i * 40
+        n = sum(1 for sid in ids if by_id(sid) and by_id(sid)["kind"] == kind)
+        pygame.draw.rect(canvas, COLORS["panel2"], (332, y, 604, 36), border_radius=5)
+        draw_text(f"{kind}: {n}", 344, y + 10, COLORS["white"], SMALL)
+        button("LEG_REM_" + kind, "-5", 740, y + 3, 90, 30, f=TINY)
+        button("LEG_ADD_" + kind, "+5", 840, y + 3, 90, 30, COLORS["green"], TINY)
+    button("LEG_DISBAND", "DISBAND", 336, 440, 110, 34, (130, 60, 50), TINY)
+    dtk = "leg:%d" % L["id"]
+    button("DT_LEG", duty_target_text(dtk) + (" soldiers" if dtk in duty_targets else ""), 454, 440, 190, 34,
+           COLORS["blue"] if dtk in duty_targets else COLORS["panel2"], TINY)
+    if L["mission"] == "Auto (all duties)":
+        draw_text("AUTO: defends every territory, answers every", 656, 436, COLORS["white"], TINY)
+        draw_text("ambush and blockade, covers all roads.", 656, 452, COLORS["white"], TINY)
+        draw_text(f"Incidents handled: {L.get('done', 0)}   Upkeep ~{int(len(ids) * 0.4)}g per 20s",
+                  656, 468, COLORS["grey"], TINY)
+    else:
+        draw_text("Upkeep: ~" + str(int(len(ids) * 0.8)) + " gold per 40s", 656, 450, COLORS["grey"], TINY)
+    draw_text("ON CONTRACT", 336, 490, COLORS["gold"], SMALL)
+    if not away:
+        draw_text("No regiments are away.", 336, 516, COLORS["grey"], TINY)
+    for i, a in enumerate(away[:3]):
+        cnt = sum(k for _, k in a["taken"])
+        draw_text(f"{cnt} {a['kind']} serve {a['employer']}  ({int(a['left'])}s left)", 336, 516 + i * 18,
+                  COLORS["white"], TINY)
+
+def army_button(key):
+    global army_tab, army_filter, army_scroll, sel_soldier, state, terr_scroll, sel_legion, rank_filter
+    global escort_size
+    if key.startswith("ARMYTAB_"):
+        army_tab = key[8:]
+        terr_scroll = 0
+    elif key == "ARMY_FILTER":
+        army_filter = (army_filter + 1) % len(FILTERS)
+        army_scroll = 0
+    elif key == "ARMY_UP":
+        army_scroll = max(0, army_scroll - 4)
+    elif key == "ARMY_DN":
+        army_scroll = min(army_scroll + 4, max(0, len(filtered_roster()) - 9))
+    elif key.startswith("RANKF_"):
+        rk = int(key[6:])
+        rank_filter = None if rank_filter == rk else rk
+        army_scroll = 0
+    elif key.startswith("SOL_"):
+        sel_soldier = int(key[4:])
+    elif key == "NAV_ARMY":
+        state = "ARMY"
+    elif key == "TERR_UP":
+        terr_scroll = max(0, terr_scroll - 5)
+    elif key == "TERR_DN":
+        n = len(convoys) if army_tab == "SECURITY" else len(owned_tiles(army_tab == "GUARDS"))
+        terr_scroll = min(terr_scroll + 5, max(0, n - 10))
+    elif key == "ESC_SIZE":
+        escort_size = ESCORT_SIZES[(ESCORT_SIZES.index(escort_size) + 1) % len(ESCORT_SIZES)] \
+            if escort_size in ESCORT_SIZES else 5
+    elif key.startswith("CVSQ_UP_") or key.startswith("CVSQ_DN_"):
+        cid = int(key[8:])
+        cv = next((c for c in convoys if c.get("id") == cid), None)
+        if cv is not None:
+            if key.startswith("CVSQ_UP_"):
+                take_escort(cv, 5, True)
+            else:
+                drop_escort(cv, 5)
+    elif key == "LEG_STANCE":
+        L = legion_by_id(sel_legion)
+        if L:
+            L["stance"] = STANCES[(STANCES.index(L.get("stance", "BALANCED")) + 1) % len(STANCES)]
+    elif key.startswith("GRD_UP_") or key.startswith("GRD_DN_"):
+        _, d, x, y = key.split("_")
+        duty = tile_key("grd", int(x), int(y))
+        if d == "UP":
+            assign_duty(duty, 5, "guard")
+        else:
+            release_duty(duty, 5)
+    elif key.startswith("GRD_MODE_"):
+        _, _, x, y = key.split("_")
+        t = territories[int(y)][int(x)]
+        t["guard_mode"] = "PATROL" if t.get("guard_mode") == "GARRISON" else "GARRISON"
+    elif key == "LEG_NEW":
+        new_legion()
+    elif key.startswith("LEG_SEL_"):
+        sel_legion = int(key[8:])
+    elif key.startswith("LEG_ADD_") or key.startswith("LEG_REM_"):
+        L = legion_by_id(sel_legion)
+        if L:
+            duty = "leg:%d" % L["id"]
+            kind = key[8:]
+            if key.startswith("LEG_ADD_"):
+                assign_duty(duty, 5, "legion", kind)
+            else:
+                ids = [s for s in roster if s["duty"] == duty and s["kind"] == kind][:5]
+                for s in ids:
+                    s["duty"] = "reserve"
+    elif key in ("LEG_CMD", "LEG_MIS", "LEG_TGT", "LEG_DISBAND"):
+        L = legion_by_id(sel_legion)
+        if L:
+            if key == "LEG_CMD":
+                cycle_legion_commander(L)
+            elif key == "LEG_MIS":
+                cycle_mission(L)
+            elif key == "LEG_TGT":
+                cycle_target(L)
+            else:
+                disband_legion(L)
+                sel_legion = legions[0]["id"] if legions else None
+    elif key.startswith("CMD_HIRE_"):
+        hire_commander(int(key[9:]))
+    elif key.startswith("CMD_DISMISS_"):
+        dismiss_commander(int(key[12:]))
+    elif key.startswith("PING_VIEW_"):
+        view_ping(int(key[10:]))
+        if battle is not None and battle["result"] is None and battle.get("scn"):
+            state = "BATTLE"
+    else:
+        return False
+    return True
+
+# -------------------- HELP, TUTORIAL AND PING BANNER ----------------------
+
+help_page = 0
+help_scroll = 0
+help_prev = "KINGDOM"
+
+HELP_PAGES = [
+    ("BASICS", [
+        "Build a settlement, raise an army and conquer the map.",
+        "TOP BAR: KINGDOM, RECRUIT, ARMORY, RESEARCH, WORLD MAP, TREASURY, ARMY. The '?' opens this help, MENU opens saves and settings.",
+        "RESOURCES: Gold, Food, Wood, Stone plus the raw materials for gear (Iron Ore, Copper, Tin, Charcoal, Leather). The top bar shows the main four; the ARMORY and TREASURY show the rest.",
+        "Civilians work and pay taxes. Soldiers fight and eat. Too many soldiers means fewer workers, so keep a balance.",
+        "One year passes every 60 seconds. Taxes, rent, convoys, raids and the war between kingdoms all run in real time, even while you read.",
+        "A good first ten minutes: Farms and Houses, a Barracks, recruit a few soldiers, build a Lumber Camp and a Mine, craft a first spear and shield, then take the land next to yours.",
+        "The TUTORIAL tab lists objectives that tick off by themselves."]),
+    ("KINGDOM", [
+        "Tap an empty tile to open the build menu; tap a building to upgrade, repair or demolish it. Trees, ponds and rocks on empty plots are scenery only.",
+        "AGRICULTURE: Farm (food, leather, a little charcoal), Granary, Lumber Camp (wood and charcoal), Mine (stone, iron ore, copper and tin).",
+        "HOUSING and TRADE: House raises population, Tavern lowers unrest, Market and Trade Post raise income and territory rent, Hospital heals the wounded faster.",
+        "MILITARY: Barracks (infantry, spearmen, +30 capacity), Archery Range, Stables, Muster Yard, Town Garrison and Royal Drill Hall (raise your training cap).",
+        "NEW - RECRUITING OFFICE keeps your army at the numbers you choose (see RECRUITING). COMMAND POST keeps legions and guard posts at the headcount you choose (see GUARDS).",
+        "TRAINING GROUNDS slowly promotes soldiers each cycle, up to your training cap, and idle troops learn 20% faster per level.",
+        "WATCHTOWER, WALLS and GATEHOUSE lower ambush risk, strengthen defences and appear on your battlefields as real structures.",
+        "Upgrading a building raises its output. Damaged buildings (after a lost battle) work worse until repaired."]),
+    ("MATERIALS", [
+        "If crafting or research says you are missing something, the message now NAMES exactly what is short (for example 'Missing for Iron Spear: Charcoal 4').",
+        "WHERE EACH MATERIAL COMES FROM (per 5-second production cycle):",
+        "- Leather: Farms (one per two levels). Charcoal: Farms (a little) and Lumber Camps (2 per level), and later the Blast Furnace.",
+        "- Tin: Mines (one per two levels) and Bronze Foundries. Copper and Iron Ore: Mines. Stone: Mines. Wood: Lumber Camps. Food: Farms and Granaries.",
+        "TREASURY > RAW MATERIALS (buy 10): when a material is the only thing blocking you, buy ten of it with gold. It costs more than producing it, so use it to get unstuck, not as your main supply.",
+        "RESEARCH tiers need refined metals plus charcoal. Check the cost line on the RESEARCH screen; the red text is what you still lack.",
+        "Quotas (ARMORY > QUOTAS) craft items automatically when you hold fewer than the target. They only start a job you can pay for."]),
+    ("RECRUITING", [
+        "Recruit Infantry, Archers, Spearmen or Cavalry. Each needs its building (Barracks, Archery Range, Stables). DRILL turns a soldier into the next rank.",
+        "AUTO-HIRE: on each unit card tap AUTO-HIRE and type a number on the number pad. Press OK. The Recruiting Office then hires soldiers until you have that many of that kind, and hires again whenever you lose some.",
+        "Number pad: tap digits, DEL removes one, 0 or an empty box turns auto-hire off, CANCEL closes without saving.",
+        "The Recruiting Office must be built (Military menu). Each level hires 2 per unit kind per cycle and the cycle gets shorter (12s, 9s, 6s, 3s).",
+        "It never spends your last 20 gold or 30 food, never exceeds troop capacity or free population, and stops by itself when the army reaches your number.",
+        "Ranks 6-8 cannot be drilled: survivors of real battles earn them. R0 is militia from EMERGENCY MUSTER.",
+        "Every rank 0-8 is always listed, even when nobody holds it."]),
+    ("ARMY & RANKS", [
+        "Every soldier has a name, a look, a rank and exactly ONE duty: Reserve, Security (convoy escort), Guard or Legion.",
+        "Only Reserve soldiers march in your main army. At least 3 always stay in Reserve.",
+        "Rank badges: Rank 1-3 chevrons, 4-6 stars, 7 a crown, 8 a crown in a ring. In ARMY > ROSTER tap a rank to filter.",
+        "About four in ten soldiers and commanders are women. They are drawn with narrower shoulders, a flared skirt and a belt, so you can tell them apart on the field and in portraits. Builds are lean, average or broad.",
+        "Wounded men fight worse; bedridden men cannot fight until healed. Hospitals, Barracks and Supply Depots speed healing.",
+        "Soldiers on Security, Guards and Legions wear the shirt colour you choose for that group (see SECURITY, GUARDS, LEGIONS) so you can spot them in battle."]),
+    ("SKILL & DISC.", [
+        "Skill grows steadily with every battle and drill (the same XP for every level, up to 10).",
+        "Discipline climbs fast at first and gets far harder later; Rank 7-8 nerves are rare.",
+        "Drilling at home stops at Skill 6 and Discipline 5. Skill 7+ and Discipline 6+ need real battles.",
+        "Each Skill level unlocks an ability that fires by itself: Guard Up, Parry, Shove, Riposte, Feint, Bind, Flowing Counter, Masterstroke, Flawless Execution.",
+        "Discipline decides how fast a squad obeys an order, how long it keeps fighting while tired and when it breaks and runs.",
+        "Open a soldier in ARMY > ROSTER to see levels, XP and the next ability."]),
+    ("COMMANDERS", [
+        "The commander picks the plan and gives every order. You cannot control the battle - you choose who leads and how strong the army is.",
+        "Each commander has a STYLE that decides which historical tactic they favour: Flank-Heavy, Headhunter, Attrition & Supply, Shock & Breakthrough, Missile-First, Ambush & Terrain, Counter-Puncher, Opportunist, Disciplined Anchor.",
+        "A better commander (higher level) knows more tactics and orders, thinks faster, makes fewer random mistakes and reads the battle: horse, archers, shields and defence.",
+        "SAFE CAVALRY: commanders no longer leave horsemen standing where they get run down. Horse near the enemy charge, ride around spears, or pull out when badly hurt.",
+        "If your commander falls, orders are delayed until a replacement steps forward and the army fights worse.",
+        "Hire up to 4 more commanders in ARMY > COMMANDERS and give them legions. Low loyalty means they may ignore orders."]),
+    ("TACTICS", [
+        "15 historical tactics, each with its own SHAPE on the battlefield (press FORMS in battle to see squad boxes and the tactic name). Harder tactics need a higher commander level.",
+        "FEIGNED RETREAT: thin line, horse hidden on the rear wings. HAMMER AND ANVIL: wide centre, one tight mass of horse on a flank.",
+        "FABIAN DELAY: loose, spread-out order. DOUBLE ENVELOPMENT: centre bowed forward, horse on both far wings (Cannae).",
+        "WAGENBURG: a ring of wagons with archers and spears inside. AMBUSH FROM DEAD GROUND: everybody packed tight on one flank.",
+        "OBLIQUE ORDER: slanted line, strong wing forward and the other held back. PINCER: centre set back, two horns reaching forward.",
+        "FALSE GAP: a hole in the middle with horse and bows behind it. ROLLING FLANK: horse in a column of groups down one side.",
+        "DEFENSE IN DEPTH: three lines - spears, foot, bows - with reserves far behind. COUNTER-CHARGE: horse in a wedge behind the line.",
+        "SKIRMISH SCREEN: archers in a thin line in front. NIGHT / DAWN SURPRISE: dense assault columns. CROSSING THE T: archers curved into a crescent.",
+        "A Disciplined Anchor foe will not fall for feints and lures. Each tactic also gives small damage or toughness bonuses."]),
+    ("SECURITY", [
+        "Every convoy gets its OWN security squad when it leaves a territory (ARMY > SECURITY). Set the size with SQUAD PER CONVOY (0, 5, 10, 15, 20).",
+        "The squad prefers fast riders and Rank 2-3 troops. If bandits ambush the convoy the squad fights in a ring around the cart and you can watch if it has 3+ fit members.",
+        "In the list of convoys add or remove 5 soldiers on one convoy. The squad returns to reserve when the convoy arrives. At least 5 soldiers always stay home.",
+        "SHIRT COLOUR: pick one of 13 colours (or Default) at the bottom of the SECURITY tab. Escort soldiers wear it in every battle.",
+        "HIRED ESCORT LEVEL buys extra mercenary protection for gold on top of your own squads."]),
+    ("GUARDS", [
+        "Guards defend one territory (ARMY > GUARDS). GARRISON stands inside and beats blockades and invasions. PATROL sweeps the roads and clears bandits before they ambush. Guards also lower unrest.",
+        "+5 and -5 move soldiers between Reserve and a territory's guard post by hand.",
+        "KEEP: tap KEEP on a territory, type a number, press OK. The COMMAND POST then tops the post up from the reserve whenever guards are lost or sent elsewhere. 0 turns it off.",
+        "Command Post: each level adds 2 soldiers per post per cycle (cycles 11s, 8s, 5s, 4s). It never takes the last 3 from Reserve and ignores wounded men.",
+        "Guards are best as cheap Rank 0-2 militia, spears and archers. They fight before the realm's own defences.",
+        "GUARD SHIRT COLOUR at the bottom of the GUARDS tab sets what every guard wears in battle."]),
+    ("LEGIONS", [
+        "Legions are named field armies with a commander. New legions run AUTO (all duties): they defend every territory, ride to every ambush, relieve blockades and invasions and patrol the roads (fewer ambushes everywhere).",
+        "STANCE: DEFENSIVE only protects; BALANCED also clears nearby free land when strong; AGGRESSIVE also raids rival kingdoms.",
+        "You can still pick a fixed mission: Defend, Clear Factions, Siege / Capture, Raid / Blockade, Escort / Reinforce.",
+        "Build one in ARMY > LEGIONS, add soldiers (5+ fit needed) and a commander. A legion costs upkeep gold.",
+        "KEEP: on the legion screen tap KEEP, type a headcount and the Command Post refills the legion from Reserve after losses.",
+        "SHIRT COLOUR: each legion has its own colour (13 to pick from). The default for all legions is shown when none is chosen.",
+        "BACKUP: Auto, Defend and Escort legions that are ready (3+ fit soldiers, not already in a fight) answer calls for backup from ANY battle. See BATTLE SCREEN."]),
+    ("SETTLEMENTS", [
+        "On WORLD MAP select a territory you own (not the capital): build one settlement there.",
+        "Watch Post: more warning and safer roads, towers on the field. Fort: a wall with a gate and towers. Village: more rent, houses to fight among. Supply Depot: bigger stock, faster healing, cheaper legions.",
+        "A settlement is a tactical advantage for the GUARDS posted there: with 8 guards it works at full strength, empty it gives about a third. GARRISON mode adds 20%.",
+        "In battle your settlement appears with a blue outline and a banner showing its type. Walls and towers give cover, troops path through the gate, houses give cover, Village and Supply Depot heal defenders.",
+        "Every land you capture comes with SUPPLIES (food, gold and its local resource). The first convoy carries them home, so protect it.",
+        "If an enemy takes a territory its settlement is lost."]),
+    ("BATTLE SCREEN", [
+        "Top: troop counts, the strength bar and the battle phase. Bottom left: your formation and the enemy's, the weather and the mud level.",
+        "FORMS button: toggles squad boxes and the name of each side's formation. Blue boxes are yours, red the enemy's. By default they show during deployment and the first 14 seconds.",
+        "PAUSE, SPEED 1-4x, ZOOM, pan arrows, RESET and SKIP (finish instantly). Zoom in for sword fights and names; zoom out for the whole line.",
+        "Order flags above each of your squads show its current order. The log shows each order with the commander's reason.",
+        "BACKUP: when you are outnumbered or a squad is breaking, the commander calls for legions. A gold arrow and 'LEGION NAME 12s' appear on the left edge. When the timer ends the legion marches in from the left edge with dust and a horn, and joins its squads.",
+        "You can see every step: REQUESTING BACKUP banner, countdown, units entering, log line 'arrives with N units'. Only three calls per battle, 25 seconds apart.",
+        "A legion that fights as backup earns XP, takes injuries and can lose soldiers like any other unit."]),
+    ("FORMATIONS", [
+        "HOLD and SHIELD WALL make squads form up: shield-bearers in a front line, spears in ranks behind, archers behind the line, horsemen guarding the ends.",
+        "Big armies spread into a wide line with several ranks instead of clumping into a ball.",
+        "Shields stop most arrows while the bearer stands still (about 80-90%); on the move only a quarter. Back shots get through.",
+        "Troops without shields shelter behind the nearest shield-bearer and are covered too. A shield shelters at most two comrades, so the rest keep their place in the line.",
+        "Cavalry never stand idle with an enemy close: they charge, flank or ride clear when badly hurt, and avoid riding straight onto spears.",
+        "Smarter commanders read the field: shields up against archers, pikes against horse, hold the line when defending, ride down archers and chase a broken enemy."]),
+    ("WEATHER", [
+        "Every battle has weather, picked by terrain (SETTINGS > BATTLE SETTINGS can force one). It affects both sides.",
+        "RAIN: the ground slowly turns to MUD. At full mud troops move about 30% slower and cavalry about 50% slower, charges hit up to 45% softer and arrows fly 8% shorter. Puddles appear, footprints turn dark and deep.",
+        "STORM: heavy rain, mud builds twice as fast, arrows fly 22% shorter, lightning and thunder.",
+        "FOG: archers lose about a third of their range. Everything looks pale and distant.",
+        "SNOW: white ground, everyone moves about 7% slower and horse 12% slower; footprints show clearly.",
+        "The weather line at the bottom of the battle screen shows the weather and the mud level. Mud also stays on the ground, so long fights get harder to move in.",
+        "Marsh terrain is muddy from the start. Plan cavalry-heavy armies for dry ground."]),
+    ("EFFECTS & SFX", [
+        "PARRY: a gold ring and cross of sparks where blades meet. BLOCK: a wood flash and splinters on the shield, with an arrow stuck in it. SLASH: a swing arc on every hit, red and large on a critical hit. Falling soldiers crumple. Blood sprays.",
+        "SETTINGS > BATTLE SETTINGS > COMBAT EFFECTS: FULL, BASIC or OFF (LOW graphics always uses the simple version).",
+        "New sounds: parry clink, shield thud, critical hit, arrow whoosh, rain and thunder, backup horn, victory and defeat fanfares, building chime, coin, recruit call, gallop and a soft click on every tap.",
+        "SFX VOLUME in battle settings scales all of them. Battle sounds fade as you zoom out.",
+        "Blood, footprints, dropped weapons and fallen soldiers now last much longer. Set each lifetime separately in BATTLE SETTINGS: 30 sec, 90 sec, 3 min, 6 min, 15 min or NEVER."]),
+    ("STRUCTURES", [
+        "Each campaign tile builds its own battlefield: your land shows YOUR village (houses, barns, towers, walls). Enemy land shows a bandit camp, tribal camp, hamlet or castle. Rivers have a bridge that forms a chokepoint.",
+        "Houses, walls, towers and wagons give cover. Barns and towers extend archer range. Fences, walls, wagons and rivers slow troops. Forests slow cavalry and shield troops from arrows. Roads speed marching.",
+        "Walls with a gate: attackers and defenders steer toward the gate gap instead of crawling over the wall.",
+        "Your settlements (Fort, Watch Post, Village, Supply Depot) appear in your battles outlined in blue with a banner. Defenders stand behind the wall.",
+        "WAGENBURG puts a ring of real wagons on the field; they are cover for whoever stands behind them."]),
+    ("PINGS", [
+        "When guards, security squads or legions fight, a red PING banner appears on every screen. Tap it to watch the battle live. Ignore it and it resolves by itself after 45 seconds.",
+        "A ping never expires while you are in a battle, menu or help screen. If you are already in a battle, the ping takes you back to it; finish or SKIP it first.",
+        "Auto legions that answer a ping join the same battle. Backup legions arrive on the left edge while you watch.",
+        "Enemy armies grow as you conquer land and as years pass."]),
+    ("SETTINGS", [
+        "MENU > SETTINGS: SOUND, AUTOSAVE (and its interval), GRAPHICS (HIGH or LOW), SCALING, FRAME RATE, saves.",
+        "BATTLE SETTINGS: how long blood, footprints, dropped weapons and fallen soldiers stay; WEATHER (Auto, Clear, Rain, Fog, Snow, Storm); COMBAT EFFECTS; FORMATION OVERLAY (DEPLOY, ALWAYS, OFF); SFX VOLUME.",
+        "LOW graphics and FAST scaling help older phones. Longer fade times use a little more memory.",
+        "Tap the version number seven times in SETTINGS for the secret mod menu (it turns autosave off and marks saves as modded)."]),
+    ("SAVING", [
+        "MENU > SETTINGS has 3 save slots and 3 rolling autosaves. CONTINUE loads your newest save.",
+        "Every save is checked after writing and keeps a .bak backup; a damaged file falls back to it.",
+        "Autosave waits 20 seconds into a new game so it can never overwrite older progress.",
+        "Saves live next to the game, outside the launcher's .cache folder, so updates keep them. New settings and auto-hire numbers are saved too; older saves load fine.",
+        "Colours, auto-hire and KEEP numbers are part of the save."]),
+]
+
+TUTORIAL = [
+    ("Build another Farm", "KINGDOM: tap an empty tile, choose Farm.", lambda: buildings["Farm"] >= 2),
+    ("Drill a soldier to Rank 2", "RECRUIT: DRILL a unit (needs a Muster Yard).", lambda: any(s["rank"] >= 2 for s in roster)),
+    ("Craft an item", "ARMORY > Craft: pick an item and craft it.", lambda: bool(tutorial_done.get("craft"))),
+    ("Research the next tier", "RESEARCH: unlock the next metal tier.", lambda: tech_tier >= 1),
+    ("Change the tax rate", "TREASURY: pick another tax level.", lambda: tax_rate != 2),
+    ("Capture a territory", "WORLD MAP: select land next to yours and attack.", lambda: sum(1 for r in territories for t in r if t["owner"] == 1) > 1),
+    ("Post guards in a territory", "ARMY > GUARDS: +5 on one of your territories.", lambda: any(s["duty"].startswith("grd") for s in roster)),
+    ("Escort a convoy", "ARMY > SECURITY: set SQUAD PER CONVOY.", lambda: any(s["duty"].startswith("esc") for s in roster)),
+    ("Hire a commander", "ARMY > COMMANDERS: HIRE a candidate.", lambda: len(hired) > 0),
+    ("Create a legion", "ARMY > LEGIONS: NEW LEGION, then add soldiers.", lambda: len(legions) > 0),
+    ("Build a settlement", "WORLD MAP: select your land, pick a type, BUILD.", lambda: bool(tutorial_done.get("settle"))),
+    ("Build a Lumber Camp or Mine", "KINGDOM > Farm menu.", lambda: buildings["Lumber Camp"] + buildings["Mine"] >= 1),
+    ("Set an AUTO-HIRE number", "RECRUIT: AUTO-HIRE on a unit card (needs a Recruiting Office).", lambda: any(recruit_targets.values())),
+    ("Keep a legion or guard post full", "ARMY: KEEP on a legion or territory (needs a Command Post).", lambda: bool(duty_targets)),
+    ("Pick a shirt colour", "ARMY > SECURITY, GUARDS or LEGIONS: tap a colour swatch.", lambda: any(team_colors.values()) or any(L.get("color") for L in legions)),
+]
+
+UPDATE_LOG = [
+    ("0.1", "Foundations", ["Settlement grid with buildings, population and resources.",
+                            "Armory and crafting, metallurgy tiers and research, trade with merchants."]),
+    ("0.2", "UI polish", ["Scaling and layout fixes for phone screens."]),
+    ("0.3", "Recruitment and battles", ["Tile-based building menu, Recruitment tab, real-time Battle Viewer."]),
+    ("0.4", "Ranks and commanders", ["Ranks 0-8 with Skill and Discipline tables and training caps.",
+                                     "Visible commander whose orders reach squads after a discipline delay.",
+                                     "Gear shown on soldiers, sound effects."]),
+    ("0.4.1", "Menus and saves", ["Main menu, settings, secret mod menu, save and autosave.",
+                                  "Commander fully controls strategy and tactics; better commander = better tactics.",
+                                  "Performance work."]),
+    ("0.5", "Economy and map", ["Treasury, taxes, unrest, territory rent and convoys.",
+                                "Ambushes and blockades, mercenary contracts, gear export and price events.",
+                                "Bigger 9x6 map with bandits, tribes and kingdoms; formations, quotas, building icons."]),
+    ("0.5.1", "Soldiers and wars", ["Named soldiers with looks; militia come from civilians.",
+                                    "Army tab, injuries, battle marks (blood, footprints, dropped weapons), deeper skill.",
+                                    "Rival kingdoms advance and attack each other."]),
+    ("0.5.2", "Commands and world", ["One roster with duties: Reserve, Security, Guards, Legions; hirable commanders.",
+                                     "Battle pings you can watch, villages, trees, effects, rank badges.",
+                                     "3 save slots + 3 autosaves with backups, Help and Tutorial, bigger battles."]),
+    ("0.5.3", "Tactics and structures", ["15 historical tactics and 9 commander styles.",
+                                         "Skill (linear) and Discipline (exponential) XP with a 10-level ability tree.",
+                                         "Battlefield structures: villages, barns, fences, walls, towers, bridges, camps, castles, with cover, slows and range effects.",
+                                         "All ranks 0-8 always listed; help pages rewritten; update log; raid ping fixes."]),
+    ("0.5.5", "Materials, structures, weather, backup", [
+        "Material fix: Leather, Charcoal and Tin now have real sources; the Treasury sells raw materials; messages say what is missing.",
+        "Recruiting Office (auto-hire to a number) and Command Post (keeps legions and guard posts full), with a number pad.",
+        "Historical formations have visible shapes for all 15 tactics, squad boxes and labels (FORMS button); big armies hold in wide lines, not clumps.",
+        "Cavalry no longer stand where they get killed. Settlements show on the battlefield with banners; walls have gates troops use.",
+        "Weather and mud, longer-lasting blood and footprints, battle settings, parry / block / slash effects, many new sounds.",
+        "Women drawn with a different body shape. Shirt colours for security, guards and legions (13 colours).",
+        "Legions answer calls for backup in battle and you watch them arrive. A much more detailed, scrollable Help."]),
+    ("0.5.4", "Convoys, settlements, formations", ["Lumber Camp, Mine and Training Grounds (slow, steady drilling).",
+                                                   "Women soldiers and commanders, lean / average / broad builds.",
+                                                   "Security squads now escort each convoy, not each territory.",
+                                                   "Settlements on your land (Watch Post, Fort, Village, Supply Depot): guards fight with a tactical advantage there.",
+                                                   "Captured land arrives with supplies. Legions are Auto: defend, escort, relieve blockades, with a stance.",
+                                                   "HOLD makes real formations; shields stop most arrows when still; unshielded troops shelter behind shields.",
+                                                   "Smarter commanders; quotas pick items from a drop-down list."]),
+]
+
+LOG_PAGE = len(HELP_PAGES) + 1
+log_sel = len(UPDATE_LOG) - 1
+
+def tutorial_status():
+    out = []
+    for i, (label, _hint, fn) in enumerate(TUTORIAL):
+        try:
+            ok = bool(tutorial_done.get(str(i))) or bool(fn())
+        except Exception:
+            ok = False
+        if ok:
+            tutorial_done[str(i)] = True
+        out.append((label, ok))
+    return out
+
+def draw_help():
+    global help_scroll
+    canvas.fill((38, 42, 36))
+    draw_text("HELP, TUTORIAL & UPDATE LOG", 24, 14, COLORS["gold"], FONT)
+    button("HELP_BACK", "BACK", 850, 8, 96, 34, COLORS["panel2"], SMALL)
+    names = [p[0] for p in HELP_PAGES] + ["TUTORIAL", "UPDATE LOG"]
+    for i, n in enumerate(names):
+        button("HELP_TAB_%d" % i, n[:15], 14 + (i % 8) * 117, 50 + (i // 8) * 32, 113, 28,
+               COLORS["green"] if help_page == i else COLORS["panel2"], TINY)
+    panel((14, 150, 932, 394))
+    if help_page < len(HELP_PAGES):
+        title, lines = HELP_PAGES[help_page]
+        draw_text(title, 34, 158, COLORS["gold"], FONT)
+        items = []
+        for ln in lines:
+            parts = wrap_text(ln, 100)
+            for k, part in enumerate(parts):
+                items.append((part, 21))
+            items[-1] = (items[-1][0], 29)
+        top = max(0, min(help_scroll, max(0, len(items) - 1)))
+        help_scroll = top
+        y = 192
+        shown = 0
+        for (txt, hh) in items[top:]:
+            if y + 20 > 540:
+                break
+            draw_text(txt, 34, y, COLORS["white"], SMALL)
+            y += hh
+            shown += 1
+        more = top + shown < len(items)
+        button("HELP_UP", "UP", 880, 154, 56, 30, COLORS["panel2"] if top > 0 else (60, 60, 56), TINY)
+        button("HELP_DN", "MORE", 800, 154, 70, 30, COLORS["green"] if more else (60, 60, 56), TINY)
+        draw_text("(scroll)" if (more or top > 0) else "", 740, 162, COLORS["grey"], TINY)
+    elif help_page == len(HELP_PAGES):
+        st = tutorial_status()
+        done = sum(1 for _, ok in st if ok)
+        draw_text("TUTORIAL", 34, 172, COLORS["gold"], FONT)
+        draw_text(f"{done}/{len(st)} complete. Objectives tick off by themselves.", 200, 178, COLORS["white"], TINY)
+        nxt = next((i for i, (_, ok) in enumerate(st) if not ok), None)
+        for i, (label, ok) in enumerate(st):
+            x = 34 + (i // 8) * 460
+            y = 196 + (i % 8) * 43
+            pygame.draw.rect(canvas, COLORS["green"] if ok else (COLORS["blue"] if i == nxt else COLORS["panel2"]),
+                             (x, y, 28, 28), border_radius=4)
+            if ok:
+                pygame.draw.lines(canvas, COLORS["white"], False, [(x + 6, y + 15), (x + 12, y + 21), (x + 23, y + 7)], 3)
+            draw_text(label, x + 40, y, COLORS["grey"] if ok else COLORS["white"], SMALL)
+            draw_text(TUTORIAL[i][1], x + 40, y + 22, COLORS["gold"] if i == nxt else COLORS["grey"], TINY)
+    else:
+        draw_text("UPDATE LOG", 34, 172, COLORS["gold"], FONT)
+        for i, (ver, title, _l) in enumerate(UPDATE_LOG):
+            button("LOG_SEL_%d" % i, "v" + ver, 28, 208 + i * 36, 110, 32,
+                   COLORS["green"] if log_sel == i else COLORS["panel2"], TINY)
+        ver, title, lines = UPDATE_LOG[log_sel]
+        draw_text(f"Update {ver}: {title}", 160, 210, COLORS["gold"], SMALL)
+        y = 244
+        for ln in lines:
+            for k, part in enumerate(wrap_text(ln, 80)):
+                draw_text(("- " if k == 0 else "  ") + part, 160, y, COLORS["white"], SMALL)
+                y += 22
+            y += 6
+    n = len(HELP_PAGES) + 2
+    button("HELP_PREV", "< PREV", 330, 556, 140, 34, COLORS["panel2"], SMALL)
+    button("HELP_NEXT", "NEXT >", 490, 556, 140, 34, COLORS["panel2"], SMALL)
+    draw_text(f"Page {help_page + 1}/{n}   v{VERSION}", 660, 564, COLORS["grey"], TINY)
+
+def help_button(key):
+    global state, help_page, help_prev, log_sel, help_scroll
+    if key == "NAV_HELP":
+        if state != "HELP":
+            help_prev = state
+            state = "HELP"
+    elif key == "HELP_BACK":
+        state = help_prev if help_prev not in ("HELP",) else "KINGDOM"
+    elif key.startswith("HELP_TAB_"):
+        help_page = int(key[9:])
+        help_scroll = 0
+    elif key == "HELP_NEXT":
+        help_page = (help_page + 1) % (len(HELP_PAGES) + 2)
+        help_scroll = 0
+    elif key == "HELP_PREV":
+        help_page = (help_page - 1) % (len(HELP_PAGES) + 2)
+        help_scroll = 0
+    elif key == "HELP_UP":
+        help_scroll = max(0, help_scroll - 6)
+    elif key == "HELP_DN":
+        help_scroll += 6
+    elif key.startswith("LOG_SEL_"):
+        log_sel = int(key[8:])
+    elif key == "NAV_LOG":
+        help_prev = "MENU"
+        help_page = LOG_PAGE
+        state = "HELP"
+    else:
+        return False
+    return True
+
+def draw_ping_banner():
+    if not pings or state in ("BATTLE", "MENU", "SETTINGS", "MODS", "HELP", "BSET"):
+        return
+    p = pings[0]
+    r = pygame.Rect(14, 556, 320, 36)
+    pulse = 0.5 + 0.5 * math.sin(pygame.time.get_ticks() / 200.0)
+    pygame.draw.rect(canvas, (int(150 + 60 * pulse), 40, 36), r, border_radius=6)
+    pygame.draw.rect(canvas, COLORS["gold"], r, 2, border_radius=6)
+    draw_text(("!! " + p["text"])[:40], r.x + 8, r.y + 3, COLORS["white"], TINY)
+    draw_text(f"TAP TO WATCH  ({int(p['left'])}s)" + (f"  +{len(pings) - 1} more" if len(pings) > 1 else ""),
+              r.x + 8, r.y + 19, (255, 230, 150), TINY)
+    buttons["PING_VIEW_" + str(p["id"])] = r
+
+# -------------------- DRAW: MENU / SETTINGS / MODS ----------
+
+confirm_new = False
+prev_state = "MENU"
+
+def draw_version_label(x, y):
+    # The label is a button: seven quick taps unlock the secret mod menu.
+    r = pygame.Rect(x, y, 150, 24)
+    buttons["VERSION"] = r
+    draw_text(f"Kingdoms at War v{VERSION}", x, y + 4, COLORS["grey"], TINY)
+
+def draw_menu():
+    canvas.fill((35, 43, 34))
+    draw_text("KINGDOMS AT WAR", 285, 70, COLORS["gold"], TITLE)
+    draw_text("BUILD YOUR KINGDOM. EQUIP YOUR ARMY.", 300, 120, COLORS["white"], SMALL)
+    y = 160
+    if game_started:
+        button("M_RESUME", "RESUME", 350, y, 260, 44, COLORS["green"], FONT)
+        y += 52
+    if newest_slot():
+        button("M_CONTINUE", "CONTINUE (LATEST SAVE)", 350, y, 260, 44,
+               COLORS["blue"], SMALL)
+        y += 52
+    label = "TAP AGAIN TO ERASE PROGRESS" if confirm_new else "NEW GAME"
+    button("M_NEW", label, 350, y, 260, 44,
+           COLORS["red"] if confirm_new else COLORS["panel2"], SMALL)
+    y += 52
+    button("M_SETTINGS", "SETTINGS", 350, y, 260, 44, COLORS["panel2"], SMALL)
+    y += 52
+    button("NAV_HELP", "HELP & TUTORIAL", 350, y, 260, 44, COLORS["blue"], SMALL)
+    y += 52
+    button("NAV_LOG", "UPDATE LOG", 350, y, 260, 44, COLORS["panel2"], SMALL)
+    y += 52
+    button("QUIT", "QUIT", 350, y, 260, 44, COLORS["panel2"], SMALL)
+    if mods["modded"]:
+        draw_text("This game has been modded.", 370, 560, COLORS["red"], TINY)
+    draw_version_label(20, 570)
+
+def toggle_label(name, on):
+    return f"{name}: {'ON' if on else 'OFF'}"
+
+def draw_settings():
+    canvas.fill((35, 43, 34))
+    draw_text("SETTINGS", 400, 22, COLORS["gold"], TITLE)
+    col1, col2 = 60, 500
+    button("S_SOUND", toggle_label("SOUND", settings["sound"]), col1, 80, 400, 44,
+           COLORS["green"] if settings["sound"] else COLORS["panel2"])
+    locked = mods["active"]
+    auto_text = "AUTOSAVE: OFF (MOD MENU)" if locked else \
+        toggle_label("AUTOSAVE", settings["autosave"])
+    button("S_AUTO", auto_text, col1, 134, 400, 44,
+           COLORS["grey"] if locked else
+           (COLORS["green"] if settings["autosave"] else COLORS["panel2"]))
+    button("S_INTERVAL", f"AUTOSAVE EVERY {settings['autosave_interval']} SEC",
+           col1, 188, 400, 44)
+    button("S_GFX", f"GRAPHICS: {settings['graphics']}", col1, 242, 400, 44)
+    button("S_SMOOTH", "SCALING: " + ("SMOOTH" if settings["smooth"] else "FAST"),
+           col1, 296, 400, 44)
+    button("S_FPS", f"FRAME RATE: {settings['fps']}", col1, 350, 400, 44)
+    draw_text("LOW graphics and FAST scaling help older phones.", col1, 404,
+              COLORS["grey"], TINY)
+
+    draw_text("SAVES", col2 + 20, 84, COLORS["gold"], SMALL)
+    in_battle = battle_in_progress()
+    for i, sl in enumerate(SAVE_SLOTS):
+        y = 108 + i * 62
+        draw_text(f"SLOT {i + 1}", col2 + 4, y + 2, COLORS["white"], TINY)
+        draw_text(save_summary(sl), col2 + 4, y + 18, COLORS["grey"], TINY)
+        button("S_SAVE_" + sl, "SAVE" if not in_battle else "-", col2 + 220, y, 86, 40,
+               COLORS["green"] if game_started and not in_battle else COLORS["grey"], SMALL)
+        button("S_LOAD_" + sl, "LOAD", col2 + 314, y, 86, 40, COLORS["blue"], SMALL)
+    button("S_LOADAUTO", "LOAD LATEST AUTOSAVE", col2, 300, 400, 40)
+    draw_text(save_summary("auto") + "   (3 rolling autosaves)", col2 + 8, 344, COLORS["grey"], TINY)
+    button("S_BATTLE", "BATTLE SETTINGS (blood, weather, fx)", col2, 430, 400, 44, COLORS["blue"])
+    if mods["unlocked"]:
+        button("S_MODS", "MOD MENU", col2, 372, 400, 44, (120, 70, 140))
+    button("S_BACK", "BACK", 380, 520, 200, 50, COLORS["panel2"], FONT)
+    draw_version_label(20, 570)
+
+def draw_bset():
+    canvas.fill((35, 43, 34))
+    draw_text("BATTLE SETTINGS", 340, 22, COLORS["gold"], TITLE)
+    rows = [("BS_BLOOD", "BLOOD STAYS: " + fade_label(settings["blood_fade"])),
+            ("BS_PRINTS", "FOOTPRINTS STAY: " + fade_label(settings["print_fade"])),
+            ("BS_DROPS", "DROPPED WEAPONS STAY: " + fade_label(settings["drop_fade"])),
+            ("BS_CORPSE", "FALLEN STAY: " + fade_label(settings["corpse_fade"])),
+            ("BS_WEATHER", "WEATHER: " + settings["weather"].upper()),
+            ("BS_FX", "COMBAT EFFECTS: " + settings["effects"]),
+            ("BS_OVER", "FORMATION OVERLAY: " + settings["overlay"]),
+            ("BS_VOL", f"SFX VOLUME: {settings['sfx_vol']}%")]
+    for i, (k, lab) in enumerate(rows):
+        button(k, lab, 60 + (i // 4) * 440, 90 + (i % 4) * 66, 420, 52)
+    draw_text("Fade times are in battle seconds. NEVER keeps marks for the whole fight (uses more memory on old phones).", 60, 372, COLORS["grey"], TINY)
+    draw_text("Weather AUTO picks by terrain: rain makes mud (slower troops), fog shortens bows, snow slows everyone.", 60, 390, COLORS["grey"], TINY)
+    draw_text("Overlay boxes label each squad and show the historical formation chosen by the commanders.", 60, 408, COLORS["grey"], TINY)
+    draw_text("Combat effects: parry rings, shield flashes, slashes, falling soldiers. BASIC keeps only simple ones.", 60, 426, COLORS["grey"], TINY)
+    button("S_BACK3", "BACK", 380, 520, 200, 50, COLORS["panel2"], FONT)
+
+MOD_BUTTONS = [
+    ("MOD_RES", "+1000 RESOURCES"), ("MOD_TECH", "MAX RESEARCH"),
+    ("MOD_BUILD", "FINISH CONSTRUCTION"), ("MOD_TROOPS", "+10 SOLDIERS EACH"),
+    ("MOD_PROMOTE", "PROMOTE ALL +1 RANK"), ("MOD_CMD", "COMMANDER LEVEL +1"),
+    ("MOD_CAPTURE", "CAPTURE SELECTED LAND"), ("MOD_FREE", "FREE COSTS"),
+    ("MOD_GOD", "GOD MODE"), ("MOD_WIN", "AUTO-WIN BATTLES"),
+]
+
+def draw_mods():
+    canvas.fill((40, 32, 46))
+    draw_text("MOD MENU", 400, 22, (210, 150, 235), TITLE)
+    draw_text("Autosave is off while this menu is active. Saves are flagged modded.",
+              190, 68, COLORS["white"], TINY)
+    flag = {"MOD_FREE": "free", "MOD_GOD": "god", "MOD_WIN": "win"}
+    for i, (key, label) in enumerate(MOD_BUTTONS):
+        x = 60 + (i % 2) * 420
+        y = 100 + (i // 2) * 62
+        if key in flag:
+            on = mods[flag[key]]
+            button(key, f"{label}: {'ON' if on else 'OFF'}", x, y, 400, 50,
+                   COLORS["green"] if on else COLORS["panel2"])
+        else:
+            button(key, label, x, y, 400, 50)
+    button("MOD_OFF", "DEACTIVATE AND LOCK", 250, 440, 220, 50, COLORS["red"])
+    button("S_BACK2", "BACK", 500, 440, 200, 50, COLORS["panel2"], FONT)
+    draw_text(f"Selected land: {selected_tile[0]+1}-{selected_tile[1]+1}", 60, 520,
+              COLORS["grey"], TINY)
+
+def menu_button(key):
+    # Returns True when the key belonged to the menu system.
+    global state, game_started, confirm_new, prev_state
+    if key == "M_RESUME":
+        state = "KINGDOM"
+    elif key == "M_CONTINUE":
+        slot = newest_slot()
+        if slot:
+            load_game(slot)
+    elif key == "M_NEW":
+        if game_started and not confirm_new:
+            confirm_new = True
+            return True
+        new_game()
+    elif key == "M_SETTINGS":
+        prev_state = state
+        state = "SETTINGS"
+    elif key == "NAV_MENU":
+        confirm_new = False
+        if game_started:
+            if autosave_ok():
+                save_game("auto", True)
+        state = "MENU"
+    elif key == "S_BACK":
+        save_settings()
+        state = prev_state if prev_state != "SETTINGS" else "MENU"
+    elif key == "S_SOUND":
+        settings["sound"] = not settings["sound"]
+    elif key == "S_AUTO":
+        if mods["active"]:
+            notify("Autosave is locked off while the mod menu is active.")
+        else:
+            settings["autosave"] = not settings["autosave"]
+    elif key == "S_INTERVAL":
+        opts = [30, 60, 120, 300]
+        i = opts.index(settings["autosave_interval"]) if \
+            settings["autosave_interval"] in opts else 0
+        settings["autosave_interval"] = opts[(i + 1) % len(opts)]
+    elif key == "S_GFX":
+        settings["graphics"] = "LOW" if settings["graphics"] == "HIGH" else "HIGH"
+    elif key == "S_SMOOTH":
+        settings["smooth"] = not settings["smooth"]
+    elif key == "S_FPS":
+        opts = [30, 45, 60]
+        settings["fps"] = opts[(opts.index(settings["fps"]) + 1) % 3]
+    elif key.startswith("S_SAVE_"):
+        if game_started:
+            save_game(key[-2:])
+        else:
+            notify("Start a game first.")
+    elif key.startswith("S_LOAD_"):
+        load_game(key[-2:])
+    elif key == "S_LOADAUTO":
+        load_game("auto")
+    elif key == "S_MODS":
+        if mods["unlocked"]:
+            activate_mods()
+            state = "MODS"
+    elif key == "S_BATTLE":
+        state = "BSET"
+    elif key == "S_BACK3":
+        save_settings()
+        state = "SETTINGS"
+    elif key in ("BS_BLOOD", "BS_PRINTS", "BS_DROPS", "BS_CORPSE"):
+        k = {"BS_BLOOD": "blood_fade", "BS_PRINTS": "print_fade", "BS_DROPS": "drop_fade", "BS_CORPSE": "corpse_fade"}[key]
+        settings[k] = cycle_opt(FADE_OPTS, settings[k])
+    elif key == "BS_WEATHER":
+        settings["weather"] = cycle_opt(WEATHER_OPTS, settings["weather"])
+    elif key == "BS_FX":
+        settings["effects"] = cycle_opt(EFFECT_OPTS, settings["effects"])
+    elif key == "BS_OVER":
+        settings["overlay"] = cycle_opt(OVERLAY_OPTS, settings["overlay"])
+    elif key == "BS_VOL":
+        settings["sfx_vol"] = cycle_opt([0, 25, 50, 75, 100], settings["sfx_vol"])
+        play_sound("block", 0.8)
+    elif key == "S_BACK2":
+        state = "SETTINGS"
+    elif key == "MOD_OFF":
+        deactivate_mods()
+        state = "SETTINGS"
+    elif key == "VERSION":
+        tap_version()
+    elif key.startswith("MOD_") and mods["active"]:
+        mod_action(key)
+    else:
+        return False
+    return True
+
+# -------------------- INPUT / INTERACTION -------------------
+
+def select_settlement_tile(pos):
+    for y in range(SET_H):
+        for x in range(SET_W):
+            if tile_rect(x, y).collidepoint(pos):
+                return x, y
+    return None
+
+def select_map_tile(pos):
+    for y in range(MAP_H):
+        for x in range(MAP_W):
+            r = map_rect(x, y)
+            if r.collidepoint(pos):
+                return x, y
+    return None
+
+def handle_button(key):
+    global state, armory_tab, selected_quality, selected_item
+    global tech_tier, selected_strategy, armory_scroll, craft_scroll
+    global market_scroll, sel_tile, dd_cat, dd_scroll, demolish_confirm
+    global battle, battle_paused, battle_speed
+    if play_click(key) or menu_button(key) or numpad_button(key) or econ_button(key) or army_button(key) or help_button(key) or settle_button(key):
+        return
+    if key == "QUIT":
+        quit_game()
+    elif key == "NAV_KINGDOM":
+        state = "KINGDOM"
+    elif key == "NAV_RECRUIT":
+        state = "RECRUIT"
+    elif key == "NAV_ARMORY":
+        state = "ARMORY"
+    elif key == "NAV_TECH":
+        state = "TECH"
+    elif key == "NAV_MAP":
+        state = "MAP"
+    elif key == "NAV_BATTLE":
+        state = "BATTLE"
+    elif key == "DD_CLOSE":
+        sel_tile = None
+        demolish_confirm = False
+    elif key == "DD_UP":
+        dd_scroll = max(0, dd_scroll - 1)
+    elif key == "DD_DN":
+        dd_scroll += 1
+    elif key.startswith("DD_CAT_"):
+        dd_cat = int(key[7:])
+        dd_scroll = 0
+    elif key.startswith("CONSTRUCT_"):
+        if sel_tile and settlement[sel_tile[1]][sel_tile[0]] is None:
+            start_construction(key[10:], sel_tile[0], sel_tile[1])
+    elif key == "UPG_BLD":
+        if sel_tile:
+            start_upgrade(sel_tile[0], sel_tile[1])
+    elif key == "FIX_BLD":
+        if sel_tile:
+            repair_building(sel_tile[0], sel_tile[1])
+    elif key == "DEMO_BLD":
+        if sel_tile:
+            if demolish_confirm:
+                demolish_building(sel_tile[0], sel_tile[1])
+                demolish_confirm = False
+            else:
+                demolish_confirm = True
+                notify("Tap DEMOLISH again to confirm.")
+    elif key.startswith("RECRUIT_"):
+        _, unit, amount = key.split("_")
+        recruit(unit, int(amount))
+    elif key.startswith("DRILL_"):
+        _, unit, amount = key.split("_")
+        drill(unit, int(amount))
+    elif key == "EMUSTER":
+        emergency_muster()
+    elif key == "B_SOUND":
+        settings["sound"] = not settings["sound"]
+        notify("Sound " + ("on." if settings["sound"] else "off."))
+    elif key == "A_UP":
+        if armory_tab == "Inventory":
+            armory_scroll = max(0, armory_scroll - 1)
+        elif armory_tab == "Craft":
+            craft_scroll = max(0, craft_scroll - 1)
+        elif armory_tab == "Trade":
+            market_scroll = max(0, market_scroll - 1)
+    elif key == "A_DN":
+        if armory_tab == "Inventory":
+            armory_scroll = min(armory_scroll + 1, max(0, len(inventory) - 10))
+        elif armory_tab == "Craft":
+            craft_scroll = min(craft_scroll + 1, max(0, len(ITEMS) - 9))
+        elif armory_tab == "Trade":
+            market_scroll = min(market_scroll + 1, max(0, len(MARKET_ITEMS) - 9))
+    elif key.startswith("ATAB_"):
+        armory_tab = key[5:]
+    elif key == "QUALITY":
+        selected_quality = quality_modes[(quality_modes.index(selected_quality) + 1) % len(quality_modes)]
+    elif key.startswith("SELITEM_"):
+        selected_item = key[8:]
+        notify("Selected " + selected_item)
+    elif key.startswith("CRAFT_"):
+        q0 = len(production_queue)
+        craft_item(key[6:])
+        if len(production_queue) > q0:
+            tutorial_done["craft"] = True
+    elif key.startswith("BUY_"):
+        match = next((x for x in MARKET_ITEMS if x[0] == key[4:]), None)
+        if match:
+            buy_market_item(*match)
+    elif key.startswith("IMPORT_"):
+        match = next((x for x in MARKET_ITEMS if x[0] == key[7:]), None)
+        if match:
+            import_item(*match)
+    elif key.startswith("REPAIR_"):
+        repair_item(key[7:])
+    elif key.startswith("SMELT_"):
+        smelt_item(key[6:])
+        smelt_queue[:] = [n for n in smelt_queue if n in inventory]
+    elif key == "RESEARCH_TIER":
+        next_tier = tech_tier + 1
+        if next_tier >= len(tech_names):
+            return
+        cost = tech_costs[next_tier]
+        if can_pay(cost):
+            pay(cost)
+            tech_tier = next_tier
+            notify("Unlocked " + tech_names[tech_tier])
+        else:
+            notify("Research needs: " + missing_text(cost) + " (RAW MATERIALS in TREASURY).")
+    elif key == "CONQUER":
+        start_conquest()
+    elif key == "B_PAUSE":
+        battle_paused = not battle_paused
+    elif key == "B_SPEED":
+        battle_speed = {1: 2, 2: 4, 4: 1}.get(battle_speed, 1)
+    elif key == "B_ZOOMIN":
+        zoom_camera(1.25)
+    elif key == "B_ZOOMOUT":
+        zoom_camera(0.8)
+    elif key in ("B_LEFT", "B_RIGHT", "B_UP", "B_DOWN"):
+        step = 70.0 / cam["zoom"]
+        pan_camera({"B_LEFT": -step, "B_RIGHT": step}.get(key, 0),
+                   {"B_UP": -step, "B_DOWN": step}.get(key, 0))
+    elif key == "B_RESET":
+        reset_camera()
+    elif key == "B_FORM":
+        if battle is not None:
+            cur = overlay_visible(battle)
+            battle["ov_toggle"] = not cur
+    elif key == "B_SKIP":
+        if battle and battle["result"] is None:
+            run_battle_fast(battle)
+            finalize_battle(battle)
+    elif key == "B_CONTINUE":
+        battle = None
+        state = "MAP"
+
+def handle_click(pos):
+    global sel_tile, dd_scroll, demolish_confirm, selected_tile, commander_target
+    if numpad is not None:
+        for key, rect in reversed(list(buttons.items())):
+            if key.startswith("NP_") and rect.collidepoint(pos):
+                handle_button(key)
+                return
+        return
+    # Buttons are tested first, topmost (last drawn) wins.
+    for key, rect in reversed(list(buttons.items())):
+        if rect.collidepoint(pos):
+            handle_button(key)
+            return
+    for rect in blockers:
+        if rect.collidepoint(pos):
+            return
+    if state == "KINGDOM":
+        tile = select_settlement_tile(pos)
+        if tile:
+            x, y = tile
+            sel_tile = tile
+            dd_scroll = 0
+            demolish_confirm = False
+            if settlement[y][x] is None:
+                commander_target = [float(x), float(y)]
+    elif state == "MAP":
+        tile = select_map_tile(pos)
+        if tile:
+            selected_tile = tile
+
+# -------------------- MAIN LOOP -----------------------------
+
+def quit_game():
+    if autosave_ok():
+        save_game("auto", True)
+    save_settings()
+    pygame.quit()
+    sys.exit()
+
+INITIAL_JSON = json.dumps(snapshot())
+running = True
+quota_check_timer = 0.0
+last_click = (-1000, (0, 0))
+drag_pos = None
+
+def queue_click(pos, sink):
+    global last_click
+    now = pygame.time.get_ticks()
+    # Touch screens can report both finger and mouse events; ignore the twin.
+    if now - last_click[0] < 150 and abs(pos[0] - last_click[1][0]) < 20 \
+            and abs(pos[1] - last_click[1][1]) < 20:
+        return
+    last_click = (now, pos)
+    sink.append(pos)
+
+while running:
+    dt = min(clock.tick(settings["fps"]) / 1000.0, 0.05)
+    buttons.clear()
+    del blockers[:]
+
+    if state not in ("MENU", "SETTINGS", "MODS", "BSET"):
+        autosave_tick(dt)
+        if game_started:
+            playtime += dt
+        update_realm(dt)
+        update_economy(dt)
+        update_production(dt)
+        update_construction(dt)
+        update_commander(dt)
+        message_timer = max(0, message_timer - dt)
+        year_timer += dt
+        if year_timer >= 60:
+            year += 1
+            year_timer -= 60
+            # Each game year advances trade contracts.
+            update_trade()
+            refresh_candidates()
+        # Standing production quotas are checked once per five seconds.
+        quota_check_timer += dt
+        if quota_check_timer >= 5.0:
+            quota_check_timer -= 5.0
+            auto_export()
+            for name, target in quota_targets.items():
+                current = inventory.get(name, {}).get("count", 0)
+                already_queued = sum(1 for j in production_queue if j["name"] == name)
+                goal = target + (10 if name in export_flags else 0)
+                if current + already_queued < goal and name in ITEMS:
+                    slot, tier, workshop, cost, secs, metal = ITEMS[name]
+                    if tier <= tech_tier and workshop_available(workshop) and can_pay(cost):
+                        craft_item(name)
+    if state == "BATTLE":
+        update_battle(dt)
+
+    pending_clicks = []
+    for event in pygame.event.get():
+        if event.type == pygame.QUIT:
+            running = False
+        elif event.type == pygame.KEYDOWN:
+            if event.key == pygame.K_ESCAPE:
+                if state == "MENU":
+                    running = False
+                elif state in ("SETTINGS", "MODS", "BSET"):
+                    handle_button({"SETTINGS": "S_BACK", "MODS": "S_BACK2", "BSET": "S_BACK3"}[state])
+                elif state == "HELP":
+                    handle_button("HELP_BACK")
+                else:
+                    state = "KINGDOM"
+                    sel_tile = None
+            elif event.key == pygame.K_UP and state == "ARMORY":
+                handle_button("A_UP")
+            elif event.key == pygame.K_DOWN and state == "ARMORY":
+                handle_button("A_DN")
+        elif event.type == pygame.MOUSEBUTTONDOWN:
+            if event.button == 1:
+                queue_click(screen_to_canvas(event.pos), pending_clicks)
+        elif event.type == pygame.FINGERDOWN:
+            queue_click(touch_to_canvas(event), pending_clicks)
+        elif event.type == pygame.MOUSEMOTION:
+            if state == "BATTLE" and battle and event.buttons[0] \
+                    and not getattr(event, "touch", False):
+                p = screen_to_canvas(event.pos)
+                if FIELD.collidepoint(p):
+                    pan_camera(-event.rel[0] / SCALE_X / cam["zoom"],
+                               -event.rel[1] / SCALE_Y / cam["zoom"])
+        elif event.type == pygame.FINGERMOTION:
+            if state == "BATTLE" and battle and FIELD.collidepoint(touch_to_canvas(event)):
+                pan_camera(-event.dx * LOGICAL_W / cam["zoom"],
+                           -event.dy * LOGICAL_H / cam["zoom"])
+        elif event.type == pygame.MOUSEWHEEL:
+            if state == "BATTLE":
+                zoom_camera(1.15 if event.y > 0 else 0.87)
+
+    if state == "MENU":
+        draw_menu()
+    elif state == "SETTINGS":
+        draw_settings()
+    elif state == "BSET":
+        draw_bset()
+    elif state == "MODS":
+        draw_mods()
+    elif state == "KINGDOM":
+        draw_kingdom()
+    elif state == "RECRUIT":
+        draw_recruitment()
+    elif state == "ARMORY":
+        draw_armory()
+    elif state == "TECH":
+        draw_research()
+    elif state == "MAP":
+        draw_world_map()
+    elif state == "ECON":
+        draw_econ()
+    elif state == "ARMY":
+        draw_army()
+    elif state == "BATTLE":
+        draw_battle()
+    elif state == "HELP":
+        draw_help()
+    draw_ping_banner()
+    if numpad is not None:
+        draw_numpad()
+
+    # Dispatch clicks only after drawing, when this frame's buttons are registered.
+    for click_pos in pending_clicks:
+        handle_click(click_pos)
+
+    # Render status message after the screen contents.
+    draw_notice()
+    if settings["smooth"]:
+        scaled = pygame.transform.smoothscale(canvas, (DRAW_W, DRAW_H))
+    else:
+        scaled = pygame.transform.scale(canvas, (DRAW_W, DRAW_H))
+    screen.blit(scaled, (OFFSET_X, OFFSET_Y))
+    pygame.display.flip()
+
+quit_game()
